@@ -7,6 +7,42 @@ import { parseStructuredBillJson } from './geminiBillScanner';
 
 const SUPABASE_CONFIG_KEY = 'platesplit_supabase_config_v1';
 const ACTIVE_ROOM_KEY = 'platesplit_active_room_v1';
+const LOCAL_PROFILE_KEY = 'platesplit_local_profile_v1';
+
+export interface LocalUserIdentity {
+  name: string;
+  phone: string;
+  dietaryTag: DietaryTag;
+  dismissed?: boolean;
+}
+
+export function getSavedLocalIdentity(): LocalUserIdentity | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalUserIdentity>;
+    if (typeof parsed.name === 'string') {
+      return {
+        name: parsed.name,
+        phone: typeof parsed.phone === 'string' ? parsed.phone : '',
+        dietaryTag: parsed.dietaryTag === 'non-veg' ? 'non-veg' : 'veg',
+        dismissed: Boolean(parsed.dismissed),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveLocalIdentity(identity: LocalUserIdentity | null): void {
+  try {
+    if (!identity) window.localStorage.removeItem(LOCAL_PROFILE_KEY);
+    else window.localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(identity));
+  } catch {
+    // ignore
+  }
+}
 
 export interface SupabaseConfig {
   url: string;
@@ -135,6 +171,25 @@ export async function getCurrentUser(): Promise<User | null> {
   if (!client) return null;
   const { data } = await client.auth.getUser();
   return data.user ?? null;
+}
+
+export async function signInAnonymouslyForPhoneSync(): Promise<
+  { ok: true; user: User } | { ok: false; anonymousDisabled: boolean; message: string }
+> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { ok: false, anonymousDisabled: false, message: 'Supabase is not configured.' };
+  }
+  const { data: existing } = await client.auth.getUser();
+  if (existing.user) return { ok: true, user: existing.user };
+
+  const { data, error } = await client.auth.signInAnonymously();
+  if (error || !data.user) {
+    const msg = error?.message ?? 'Could not start instant phone session.';
+    const disabled = /anonymous.*disabled|sign.?in.*disabled/i.test(msg);
+    return { ok: false, anonymousDisabled: disabled, message: msg };
+  }
+  return { ok: true, user: data.user };
 }
 
 export async function sendMagicLinkSignIn(email: string): Promise<{ ok: boolean; message: string }> {
