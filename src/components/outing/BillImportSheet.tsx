@@ -17,15 +17,23 @@ import {
   Upload,
   Zap,
 } from 'lucide-react';
+import { formatMoney, type CurrencyCode } from '../../domain/currency';
 import { createId } from '../../domain/id';
-import { computeItemSubtotalPaise, formatINR } from '../../domain/money';
+import { computeItemSubtotalPaise } from '../../domain/money';
 import {
   parseReceiptText,
   type ParsedBillItem,
   type ParsedDiscount,
   type ParsedReceipt,
 } from '../../domain/receiptParser';
-import type { AllocationMode, Discount, DiscountScope, FoodItem, Friend } from '../../domain/types';
+import type {
+  AllocationMode,
+  CustomSplitStrategy,
+  Discount,
+  DiscountScope,
+  FoodItem,
+  Friend,
+} from '../../domain/types';
 import { scanReceiptImage, type OcrProgress } from '../../services/billOcr';
 import {
   getSavedGeminiApiKey,
@@ -35,6 +43,7 @@ import {
   scanReceiptWithGemini,
   testGeminiApiKey,
 } from '../../services/geminiBillScanner';
+import { isSupabaseConfigured, scanReceiptViaSupabaseEdge } from '../../services/supabaseSync';
 import { AmountInput } from '../AmountInput';
 import { CustomAttendeesModal } from '../CustomAttendeesModal';
 import { DietDot } from '../DietBadge';
@@ -45,6 +54,7 @@ type ImportMode = 'upload' | 'paste' | 'quick';
 export interface BillImportPayload {
   items: FoodItem[];
   replaceExisting: boolean;
+  sourceFile?: File | null;
   charges?: {
     taxPaise?: number;
     deliveryFeePaise?: number;
@@ -61,6 +71,7 @@ interface BillImportSheetProps {
   existingItemCount: number;
   attendeeIds: string[];
   friends: Friend[];
+  currency?: CurrencyCode;
   onApplyImport: (payload: BillImportPayload) => void;
 }
 
@@ -82,12 +93,14 @@ export function BillImportSheet({
   existingItemCount,
   attendeeIds,
   friends,
+  currency = 'INR',
   onApplyImport,
 }: BillImportSheetProps) {
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
   const [customPickerItemId, setCustomPickerItemId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<ImportMode>('upload');
+  const serverAiAvailable = isSupabaseConfigured();
 
   // OCR / Upload state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -101,10 +114,10 @@ export function BillImportSheet({
   const [showRawText, setShowRawText] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
 
-  // Optional BYOK Gemini Vision API key (stored strictly in browser localStorage)
+  // Optional Server AI (Supabase Edge) or BYOK Gemini Vision API key
   const [geminiKey, setGeminiKey] = useState<string>(() => getSavedGeminiApiKey());
-  const [scanEngine, setScanEngine] = useState<'ai' | 'ocr'>(() =>
-    getSavedGeminiApiKey() ? 'ai' : 'ocr',
+  const [scanEngine, setScanEngine] = useState<'server' | 'ai' | 'ocr'>(() =>
+    isSupabaseConfigured() ? 'server' : getSavedGeminiApiKey() ? 'ai' : 'ocr',
   );
   const [showKeyEditor, setShowKeyEditor] = useState(false);
   const [keyDraft, setKeyDraft] = useState<string>(() => getSavedGeminiApiKey());
@@ -202,9 +215,27 @@ export function BillImportSheet({
     }
   };
 
-  const runScanOnFile = async (file: File, nextRotation: number, engine: 'ai' | 'ocr') => {
+  const runScanOnFile = async (file: File, nextRotation: number, engine: 'server' | 'ai' | 'ocr') => {
     setScanError('');
     setScanning(true);
+
+    if (engine === 'server') {
+      setOcrProgress({ stage: 'Scanning bill via Server AI (no key needed)…', progress: 45 });
+      try {
+        const { parsed, rawJson } = await scanReceiptViaSupabaseEdge(file);
+        setOcrProgress({ stage: 'Done!', progress: 100 });
+        loadParsedIntoReview(parsed, rawJson);
+      } catch (err) {
+        setScanError(
+          err instanceof Error
+            ? err.message
+            : 'Server AI scan failed. Ensure scan-receipt Edge Function is deployed.',
+        );
+      } finally {
+        setScanning(false);
+      }
+      return;
+    }
 
     if (engine === 'ai' && geminiKey) {
       setOcrProgress({ stage: 'Reading bill with Gemini Vision AI…', progress: 45 });
@@ -250,7 +281,13 @@ export function BillImportSheet({
     setSelectedFile(file);
     setRotationDeg(0);
     setPreviewUrl(nextUrl);
-    await runScanOnFile(file, 0, scanEngine === 'ai' && geminiKey ? 'ai' : 'ocr');
+    const chosenEngine: 'server' | 'ai' | 'ocr' =
+      scanEngine === 'server' && serverAiAvailable
+        ? 'server'
+        : scanEngine === 'ai' && geminiKey
+          ? 'ai'
+          : 'ocr';
+    await runScanOnFile(file, 0, chosenEngine);
   };
 
   const handleParsePaste = () => {
@@ -319,6 +356,9 @@ export function BillImportSheet({
               ? it.customAttendeeIds
               : [...attendeeIds])
           : [],
+      ...(it.allocation === 'custom' && it.customSplitStrategy && it.customSplitStrategy !== 'equal'
+        ? { customSplitStrategy: it.customSplitStrategy, customSplitValues: it.customSplitValues ?? {} }
+        : {}),
     }));
 
     const charges: BillImportPayload['charges'] = {};
@@ -340,7 +380,7 @@ export function BillImportSheet({
       charges.finalPaidOverridePaise = review.detectedGrandTotalPaise;
     }
 
-    onApplyImport({ items: foodItems, replaceExisting, charges });
+    onApplyImport({ items: foodItems, replaceExisting, charges, sourceFile: selectedFile });
     resetAndClose();
   };
 
@@ -435,9 +475,9 @@ export function BillImportSheet({
 
           {mode === 'upload' && (
             <div className="space-y-3">
-              {/* Engine toggle: Free On-Device OCR vs Optional BYOK Gemini AI */}
+              {/* Engine toggle: Free On-Device OCR, Server AI (no key if Supabase wired), or BYOK Gemini AI */}
               <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E6DFD5] bg-stone-50 p-1.5">
-                <div className="grid flex-1 grid-cols-2 gap-1">
+                <div className={`grid flex-1 gap-1 ${serverAiAvailable ? 'grid-cols-3' : 'grid-cols-2'}`}>
                   <button
                     type="button"
                     onClick={() => setScanEngine('ocr')}
@@ -447,8 +487,22 @@ export function BillImportSheet({
                         : 'text-stone-500 hover:text-stone-800'
                     }`}
                   >
-                    On-Device OCR
+                    On-Device
                   </button>
+                  {serverAiAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => setScanEngine('server')}
+                      className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                        scanEngine === 'server'
+                          ? 'bg-emerald-700 text-white shadow-xs'
+                          : 'text-emerald-800 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Server AI
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -462,7 +516,7 @@ export function BillImportSheet({
                     }`}
                   >
                     <Sparkles className="h-3 w-3" />
-                    AI Scan {geminiKey ? '✓' : '(Key)'}
+                    AI {geminiKey ? '✓' : '(Key)'}
                   </button>
                 </div>
                 <button
@@ -602,7 +656,11 @@ export function BillImportSheet({
                           void runScanOnFile(
                             selectedFile,
                             rotationDeg,
-                            scanEngine === 'ai' && geminiKey ? 'ai' : 'ocr',
+                            scanEngine === 'server' && serverAiAvailable
+                              ? 'server'
+                              : scanEngine === 'ai' && geminiKey
+                                ? 'ai'
+                                : 'ocr',
                           )
                         }
                         className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-teal-700 px-3 text-[11px] font-bold text-white hover:bg-teal-800"
@@ -728,21 +786,21 @@ export function BillImportSheet({
                   <label htmlFor="quick-veg" className="mb-1 flex items-center gap-1.5 text-xs font-bold text-green-900">
                     <DietDot tag="veg" size="xs" /> Veg Dishes Total
                   </label>
-                  <AmountInput id="quick-veg" ariaLabel="Veg dishes total" valuePaise={quickVegPaise} onChangePaise={setQuickVegPaise} />
+                  <AmountInput id="quick-veg" currency={currency} ariaLabel="Veg dishes total" valuePaise={quickVegPaise} onChangePaise={setQuickVegPaise} />
                 </div>
 
                 <div>
                   <label htmlFor="quick-nv" className="mb-1 flex items-center gap-1.5 text-xs font-bold text-red-900">
                     <DietDot tag="non-veg" size="xs" /> Non-Veg Dishes Total
                   </label>
-                  <AmountInput id="quick-nv" ariaLabel="Non-Veg dishes total" valuePaise={quickNonVegPaise} onChangePaise={setQuickNonVegPaise} />
+                  <AmountInput id="quick-nv" currency={currency} ariaLabel="Non-Veg dishes total" valuePaise={quickNonVegPaise} onChangePaise={setQuickNonVegPaise} />
                 </div>
 
                 <div>
                   <label htmlFor="quick-all" className="mb-1 block text-xs font-bold text-sky-900">
                     Shared / All Dishes Total (breads, drinks, etc.)
                   </label>
-                  <AmountInput id="quick-all" ariaLabel="Shared dishes total" valuePaise={quickAllPaise} onChangePaise={setQuickAllPaise} />
+                  <AmountInput id="quick-all" currency={currency} ariaLabel="Shared dishes total" valuePaise={quickAllPaise} onChangePaise={setQuickAllPaise} />
                 </div>
               </div>
 
@@ -763,7 +821,7 @@ export function BillImportSheet({
                 disabled={totalQuickPaise <= 0}
                 className="min-h-[48px] w-full rounded-xl bg-teal-700 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 disabled:opacity-50"
               >
-                Add Quick Totals ({formatINR(totalQuickPaise)})
+                Add Quick Totals ({formatMoney(totalQuickPaise, currency)})
               </button>
             </form>
           )}
@@ -824,7 +882,7 @@ export function BillImportSheet({
                   <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
                 )}
                 <span className="truncate">
-                  {includedItems.length} item(s) · Sum {formatINR(includedItemsSumPaise, { showPaise: 'always' })}
+                  {includedItems.length} item(s) · Sum {formatMoney(includedItemsSumPaise, currency, { showDecimals: 'always' })}
                 </span>
               </span>
               <button
@@ -837,10 +895,10 @@ export function BillImportSheet({
             </div>
             {review.detectedSubtotalPaise !== null && (
               <p className="mt-0.5 text-[11px] opacity-85">
-                Bill subtotal detected: {formatINR(review.detectedSubtotalPaise, { showPaise: 'always' })}
+                Bill subtotal detected: {formatMoney(review.detectedSubtotalPaise, currency, { showDecimals: 'always' })}
                 {subtotalDiffPaise === 0
                   ? ' (exact match!)'
-                  : ` · difference ${formatINR(subtotalDiffPaise ?? 0, { signed: true, showPaise: 'always' })}`}
+                  : ` · difference ${formatMoney(subtotalDiffPaise ?? 0, currency, { signed: true, showDecimals: 'always' })}`}
                 {review.detectedQtyTotal !== null
                   ? ` · Qty ${includedQtySum}/${review.detectedQtyTotal}${includedQtySum === review.detectedQtyTotal ? ' ✓' : ''}`
                   : ''}
@@ -956,6 +1014,7 @@ export function BillImportSheet({
                       <span className="shrink-0 text-xs text-stone-400">×</span>
                       <div className="min-w-0 flex-1">
                         <AmountInput
+                          currency={currency}
                           ariaLabel={`Unit price for ${item.name}`}
                           valuePaise={item.unitPricePaise}
                           onChangePaise={(paise) => updateItem(item.id, { unitPricePaise: paise })}
@@ -963,7 +1022,7 @@ export function BillImportSheet({
                         />
                       </div>
                       <span className="shrink-0 text-right text-xs font-extrabold tabular-nums text-stone-700">
-                        {formatINR(computeItemSubtotalPaise(item.qty, item.unitPricePaise))}
+                        {formatMoney(computeItemSubtotalPaise(item.qty, item.unitPricePaise), currency)}
                       </span>
                     </div>
 
@@ -1041,7 +1100,7 @@ export function BillImportSheet({
                     />
                     Apply GST / Tax
                   </span>
-                  <span className="font-bold tabular-nums">{formatINR(review.taxPaise, { showPaise: 'always' })}</span>
+                  <span className="font-bold tabular-nums">{formatMoney(review.taxPaise, currency, { showDecimals: 'always' })}</span>
                 </label>
               )}
 
@@ -1057,9 +1116,10 @@ export function BillImportSheet({
                     Apply Fees (del/srv/pkg)
                   </span>
                   <span className="font-bold tabular-nums">
-                    {formatINR(
+                    {formatMoney(
                       review.deliveryFeePaise + review.serviceFeePaise + review.packagingFeePaise,
-                      { showPaise: 'always' },
+                      currency,
+                      { showDecimals: 'always' },
                     )}
                   </span>
                 </label>
@@ -1100,7 +1160,7 @@ export function BillImportSheet({
                             <option value="non-veg">NV only</option>
                           </select>
                           <span className="font-bold tabular-nums text-green-700">
-                            -{formatINR(d.amountPaise)}
+                            -{formatMoney(d.amountPaise, currency)}
                           </span>
                         </div>
                       </div>
@@ -1112,7 +1172,7 @@ export function BillImportSheet({
                 <div className="flex items-center justify-between gap-2 text-[11px] text-stone-600">
                   <span>Bill round-off (reconciled via override)</span>
                   <span className="font-bold tabular-nums">
-                    {formatINR(review.roundOffPaise, { showPaise: 'always', signed: true })}
+                    {formatMoney(review.roundOffPaise, currency, { showDecimals: 'always', signed: true })}
                   </span>
                 </div>
               )}
@@ -1129,7 +1189,7 @@ export function BillImportSheet({
                     Lock final paid override
                   </span>
                   <span className="font-bold tabular-nums">
-                    {formatINR(review.detectedGrandTotalPaise, { showPaise: 'always' })}
+                    {formatMoney(review.detectedGrandTotalPaise, currency, { showDecimals: 'always' })}
                   </span>
                 </label>
               )}
@@ -1182,12 +1242,23 @@ export function BillImportSheet({
       initialSelectedIds={
         items.find((it) => it.id === customPickerItemId)?.customAttendeeIds ?? attendeeIds
       }
+      initialStrategy={
+        items.find((it) => it.id === customPickerItemId)?.customSplitStrategy ?? 'equal'
+      }
+      initialValues={items.find((it) => it.id === customPickerItemId)?.customSplitValues}
+      lineSubtotalPaise={(() => {
+        const target = items.find((it) => it.id === customPickerItemId);
+        return target ? computeItemSubtotalPaise(target.qty, target.unitPricePaise) : 0;
+      })()}
+      currency={currency}
       onClose={() => setCustomPickerItemId(null)}
-      onConfirm={(selectedIds) => {
+      onConfirm={(selectedIds, strategy: CustomSplitStrategy, values) => {
         if (customPickerItemId) {
           updateItem(customPickerItemId, {
             allocation: 'custom',
             customAttendeeIds: selectedIds,
+            customSplitStrategy: strategy,
+            customSplitValues: values,
           });
         }
         setCustomPickerItemId(null);

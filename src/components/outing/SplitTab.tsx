@@ -2,15 +2,20 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Bell,
   Check,
   Copy,
   ExternalLink,
+  Link2,
   MessageCircle,
 } from 'lucide-react';
-import { formatINR } from '../../domain/money';
+import { formatMoney } from '../../domain/currency';
+import { buildOutingShareUrl } from '../../domain/shareLink';
 import type { Friend, Outing, OutingCalculation } from '../../domain/types';
 import { buildUpiPayUri, formatOutingWhatsAppSummary } from '../../domain/whatsapp';
+import type { ReminderParams } from '../../services/reminders';
 import { AvatarBadge, DietDot } from '../DietBadge';
+import { ReminderModal } from '../ReminderModal';
 
 interface SplitTabProps {
   outing: Outing;
@@ -18,6 +23,7 @@ interface SplitTabProps {
   calc: OutingCalculation;
   onTogglePaid: (transferKey: string) => void;
   onCopyText: (text: string, label: string) => void;
+  onNotify: (msg: string) => void;
 }
 
 export function SplitTab({
@@ -26,14 +32,28 @@ export function SplitTab({
   calc,
   onTogglePaid,
   onCopyText,
+  onNotify,
 }: SplitTabProps) {
   const [showPreview, setShowPreview] = useState(false);
+  const [sharingLink, setSharingLink] = useState(false);
+  const [reminder, setReminder] = useState<ReminderParams | null>(null);
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
+  const currency = outing.currency ?? 'INR';
 
   const whatsAppSummary = useMemo(
     () => formatOutingWhatsAppSummary(outing, calc, friendsById),
     [outing, calc, friendsById],
   );
+
+  const handleShareLink = async () => {
+    setSharingLink(true);
+    try {
+      const url = await buildOutingShareUrl(outing, friends);
+      onCopyText(url, 'Clickable share link copied!');
+    } finally {
+      setSharingLink(false);
+    }
+  };
 
   const foodSumPaise = calc.memberBreakdowns.reduce((sum, m) => sum + m.foodFinalPaise, 0);
 
@@ -54,16 +74,16 @@ export function SplitTab({
         </div>
       )}
 
-      {/* WhatsApp share */}
-      <div className="rounded-2xl border border-[#E6DFD5] bg-white p-3.5 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+      {/* WhatsApp share & clickable link */}
+      <div className="space-y-2 rounded-2xl border border-[#E6DFD5] bg-white p-3.5 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => onCopyText(whatsAppSummary, 'Outing WhatsApp summary copied')}
-            className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98]"
+            className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98]"
           >
-            <MessageCircle className="h-4 w-4" />
-            Copy WhatsApp Summary
+            <MessageCircle className="h-4 w-4 shrink-0" />
+            WhatsApp Summary
           </button>
           <button
             type="button"
@@ -73,8 +93,17 @@ export function SplitTab({
             {showPreview ? 'Hide' : 'Preview'}
           </button>
         </div>
+        <button
+          type="button"
+          disabled={sharingLink}
+          onClick={() => void handleShareLink()}
+          className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-900 transition hover:bg-teal-100 disabled:opacity-60"
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          {sharingLink ? 'Creating share link…' : 'Copy One-Way Share Link (#share)'}
+        </button>
         {showPreview && (
-          <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl border border-stone-200 bg-stone-50 p-3 font-mono text-[11px] leading-relaxed text-stone-700">
+          <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl border border-stone-200 bg-stone-50 p-3 font-mono text-[11px] leading-relaxed text-stone-700">
             {whatsAppSummary}
           </pre>
         )}
@@ -87,60 +116,60 @@ export function SplitTab({
         </h3>
 
         <div className="mt-3 space-y-1.5 text-sm">
-          <Row label="Food items subtotal" value={formatINR(calc.foodSubtotalPaise, { showPaise: 'always' })} />
+          <Row label="Food items subtotal" value={formatMoney(calc.foodSubtotalPaise, currency, { showDecimals: 'always' })} />
           {calc.appliedVegDiscountPaise > 0 && (
             <Row
               label="Veg-only discount"
-              value={`-${formatINR(calc.appliedVegDiscountPaise, { showPaise: 'always' })}`}
+              value={`-${formatMoney(calc.appliedVegDiscountPaise, currency, { showDecimals: 'always' })}`}
               tone="green"
             />
           )}
           {calc.appliedNonVegDiscountPaise > 0 && (
             <Row
               label="Non-Veg-only discount"
-              value={`-${formatINR(calc.appliedNonVegDiscountPaise, { showPaise: 'always' })}`}
+              value={`-${formatMoney(calc.appliedNonVegDiscountPaise, currency, { showDecimals: 'always' })}`}
               tone="green"
             />
           )}
           <div className="receipt-divider my-2" />
           <Row
             label="Eligible food subtotal"
-            value={formatINR(calc.eligibleFoodSubtotalPaise, { showPaise: 'always' })}
+            value={formatMoney(calc.eligibleFoodSubtotalPaise, currency, { showDecimals: 'always' })}
             bold
           />
           {calc.taxPaise > 0 && (
             <Row
               label={calc.autoTaxPercent !== null ? `GST / Tax (${calc.autoTaxPercent}%)` : 'GST / Tax'}
-              value={`+${formatINR(calc.taxPaise, { showPaise: 'always' })}`}
+              value={`+${formatMoney(calc.taxPaise, currency, { showDecimals: 'always' })}`}
             />
           )}
           {calc.totalFeesPaise > 0 && (
             <Row
               label="Delivery / Service / Pkg"
-              value={`+${formatINR(calc.totalFeesPaise, { showPaise: 'always' })}`}
+              value={`+${formatMoney(calc.totalFeesPaise, currency, { showDecimals: 'always' })}`}
             />
           )}
           {calc.wholeBillDiscountPaise > 0 && (
             <Row
               label="Whole-bill discount"
-              value={`-${formatINR(calc.wholeBillDiscountPaise, { showPaise: 'always' })}`}
+              value={`-${formatMoney(calc.wholeBillDiscountPaise, currency, { showDecimals: 'always' })}`}
               tone="green"
             />
           )}
           {calc.hasFinalPaidOverride && calc.roundingOverrideDeltaPaise !== 0 && (
             <Row
               label="Actual paid rounding adj"
-              value={formatINR(calc.roundingOverrideDeltaPaise, { showPaise: 'always', signed: true })}
+              value={formatMoney(calc.roundingOverrideDeltaPaise, currency, { showDecimals: 'always', signed: true })}
             />
           )}
           <div className="receipt-divider my-2" />
           <Row
             label={`Final food paid (×${calc.multiplier.toFixed(4)})`}
-            value={formatINR(calc.finalFoodPayablePaise, { showPaise: 'always' })}
+            value={formatMoney(calc.finalFoodPayablePaise, currency, { showDecimals: 'always' })}
             bold
           />
           <p className="text-right text-[10px] font-medium tabular-nums text-stone-400">
-            Reconciled sum of member shares: {formatINR(foodSumPaise, { showPaise: 'always' })}
+            Reconciled sum of member shares: {formatMoney(foodSumPaise, currency, { showDecimals: 'always' })}
             {foodSumPaise === calc.finalFoodPayablePaise ? ' (exact ✓)' : ''}
           </p>
 
@@ -149,7 +178,7 @@ export function SplitTab({
               <div className="receipt-divider my-2" />
               <Row
                 label="Cabs & Misc (separate)"
-                value={formatINR(calc.cabTotalPaise, { showPaise: 'always' })}
+                value={formatMoney(calc.cabTotalPaise, currency, { showDecimals: 'always' })}
               />
             </>
           )}
@@ -159,7 +188,7 @@ export function SplitTab({
               Grand Total
             </span>
             <span className="text-lg font-extrabold tabular-nums text-teal-950">
-              {formatINR(calc.grandTotalPaise, { showPaise: 'always' })}
+              {formatMoney(calc.grandTotalPaise, currency, { showDecimals: 'always' })}
             </span>
           </div>
         </div>
@@ -175,9 +204,11 @@ export function SplitTab({
             {calc.transfers.map((transfer) => {
               const debtor = friendsById.get(transfer.debtorId);
               const creditor = friendsById.get(transfer.creditorId);
-              const upiUri = creditor?.upiId
-                ? buildUpiPayUri(creditor.upiId, creditor.name, transfer.amountPaise, outing.title)
-                : null;
+              const formattedAmt = formatMoney(transfer.amountPaise, currency, { showDecimals: 'always' });
+              const upiUri =
+                currency === 'INR' && creditor?.upiId
+                  ? buildUpiPayUri(creditor.upiId, creditor.name, transfer.amountPaise, outing.title)
+                  : null;
 
               return (
                 <li
@@ -199,7 +230,7 @@ export function SplitTab({
                       </span>
                     </div>
                     <span className={`shrink-0 text-base font-extrabold tabular-nums ${transfer.isPaid ? 'text-green-800' : 'text-stone-900'}`}>
-                      {formatINR(transfer.amountPaise, { showPaise: 'always' })}
+                      {formattedAmt}
                     </span>
                   </div>
 
@@ -217,7 +248,26 @@ export function SplitTab({
                       {transfer.isPaid ? 'Paid' : 'Mark Paid'}
                     </button>
 
-                    {!transfer.isPaid && creditor?.upiId && (
+                    {!transfer.isPaid && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReminder({
+                            debtorName: debtor?.name ?? 'Friend',
+                            creditorName: creditor?.name ?? 'Payer',
+                            amountFormatted: formatMoney(transfer.amountPaise, currency),
+                            upiId: currency === 'INR' ? creditor?.upiId : undefined,
+                            outingTitle: outing.title,
+                          })
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-900 transition hover:bg-amber-100"
+                      >
+                        <Bell className="h-3 w-3" />
+                        Remind
+                      </button>
+                    )}
+
+                    {!transfer.isPaid && currency === 'INR' && creditor?.upiId && (
                       <>
                         <button
                           type="button"
@@ -283,28 +333,28 @@ export function SplitTab({
                     </div>
                   </div>
                   <span className="shrink-0 text-base font-extrabold tabular-nums text-stone-900">
-                    {formatINR(member.totalSharePaise, { showPaise: 'always' })}
+                    {formatMoney(member.totalSharePaise, currency, { showDecimals: 'always' })}
                   </span>
                 </div>
 
                 <div className="mt-2.5 space-y-1 border-t border-stone-100 pt-2 text-xs text-stone-600">
                   {member.isOutingAttendee && (
                     <>
-                      <Row label="Food pre-tax" value={formatINR(member.foodPreTaxPaise, { showPaise: 'always' })} />
+                      <Row label="Food pre-tax" value={formatMoney(member.foodPreTaxPaise, currency, { showDecimals: 'always' })} />
                       {member.specificDiscountPaise > 0 && (
                         <Row
                           label="Category discount"
-                          value={`-${formatINR(member.specificDiscountPaise, { showPaise: 'always' })}`}
+                          value={`-${formatMoney(member.specificDiscountPaise, currency, { showDecimals: 'always' })}`}
                           tone="green"
                         />
                       )}
                       <Row
                         label="Tax, fees & bill disc."
-                        value={formatINR(member.foodAdjustmentPaise, { showPaise: 'always', signed: true })}
+                        value={formatMoney(member.foodAdjustmentPaise, currency, { showDecimals: 'always', signed: true })}
                       />
                       <Row
                         label="Final food share"
-                        value={formatINR(member.foodFinalPaise, { showPaise: 'always' })}
+                        value={formatMoney(member.foodFinalPaise, currency, { showDecimals: 'always' })}
                         bold
                       />
                     </>
@@ -313,7 +363,7 @@ export function SplitTab({
                     <Row
                       key={cab.cabId}
                       label={`Cab: ${cab.title}`}
-                      value={formatINR(cab.amountPaise, { showPaise: 'always' })}
+                      value={formatMoney(cab.amountPaise, currency, { showDecimals: 'always' })}
                     />
                   ))}
                 </div>
@@ -322,6 +372,13 @@ export function SplitTab({
           })}
         </ul>
       </section>
+
+      <ReminderModal
+        open={reminder !== null}
+        reminder={reminder}
+        onClose={() => setReminder(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

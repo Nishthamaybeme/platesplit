@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
+  Bell,
   Check,
   CheckCircle2,
   Copy,
@@ -8,32 +10,49 @@ import {
   ExternalLink,
   MessageCircle,
 } from 'lucide-react';
-import { formatINR } from '../domain/money';
-import type { CumulativeBalances, Friend } from '../domain/types';
+import { formatMoney, type CurrencyCode } from '../domain/currency';
+import type { CumulativeBalances, Friend, Outing } from '../domain/types';
 import { buildUpiPayUri, formatBalancesWhatsAppSummary } from '../domain/whatsapp';
+import type { ReminderParams } from '../services/reminders';
 import { AvatarBadge, DietDot } from './DietBadge';
+import { ReminderModal } from './ReminderModal';
 
 interface BalancesViewProps {
   friends: Friend[];
+  outings: Outing[];
+  defaultCurrency: CurrencyCode;
   balances: CumulativeBalances;
   onMarkPairSettled: (contributions: Array<{ outingId: string; transferKey: string }>) => void;
   onOpenOuting: (outingId: string) => void;
   onCopyText: (text: string, label: string) => void;
+  onNotify: (msg: string) => void;
 }
 
 export function BalancesView({
   friends,
+  outings,
+  defaultCurrency,
   balances,
   onMarkPairSettled,
   onOpenOuting,
   onCopyText,
+  onNotify,
 }: BalancesViewProps) {
   const [showPreview, setShowPreview] = useState(false);
+  const [reminder, setReminder] = useState<ReminderParams | null>(null);
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
 
+  const currenciesUsed = useMemo(
+    () => Array.from(new Set<CurrencyCode>(outings.map((o) => o.currency ?? 'INR'))),
+    [outings],
+  );
+  const mixedCurrencies = currenciesUsed.length > 1;
+  const displayCurrency: CurrencyCode =
+    currenciesUsed.length === 1 ? currenciesUsed[0] : defaultCurrency;
+
   const whatsAppText = useMemo(
-    () => formatBalancesWhatsAppSummary(balances, friendsById),
-    [balances, friendsById],
+    () => formatBalancesWhatsAppSummary(balances, friendsById, displayCurrency),
+    [balances, friendsById, displayCurrency],
   );
 
   const sortedSummaries = useMemo(
@@ -43,24 +62,33 @@ export function BalancesView({
 
   return (
     <div className="space-y-4 pb-6">
+      {mixedCurrencies && (
+        <div className="flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <span>
+            Outings use multiple currencies ({currenciesUsed.join(', ')}). Open individual outings for exact currency splits — FX conversion isn&apos;t applied automatically.
+          </span>
+        </div>
+      )}
+
       {/* KPI summary */}
       <div className="grid grid-cols-3 gap-2.5">
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
           <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">Pending</p>
           <p className="mt-1 text-base font-extrabold tabular-nums text-amber-950">
-            {formatINR(balances.totalUnpaidPaise)}
+            {mixedCurrencies ? 'Mixed' : formatMoney(balances.totalUnpaidPaise, displayCurrency)}
           </p>
         </div>
         <div className="rounded-2xl border border-green-200 bg-green-50 p-3">
           <p className="text-[10px] font-bold uppercase tracking-wider text-green-800">Settled</p>
           <p className="mt-1 text-base font-extrabold tabular-nums text-green-950">
-            {formatINR(balances.totalSettledPaise)}
+            {mixedCurrencies ? 'Mixed' : formatMoney(balances.totalSettledPaise, displayCurrency)}
           </p>
         </div>
         <div className="rounded-2xl border border-[#E6DFD5] bg-white p-3">
           <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">All Spend</p>
           <p className="mt-1 text-base font-extrabold tabular-nums text-stone-900">
-            {formatINR(balances.totalGroupSpendPaise)}
+            {mixedCurrencies ? 'Mixed' : formatMoney(balances.totalGroupSpendPaise, displayCurrency)}
           </p>
         </div>
       </div>
@@ -115,9 +143,10 @@ export function BalancesView({
             {balances.netPairs.map((pair) => {
               const debtor = friendsById.get(pair.debtorId);
               const creditor = friendsById.get(pair.creditorId);
-              const upiUri = creditor?.upiId
-                ? buildUpiPayUri(creditor.upiId, creditor.name, pair.netAmountPaise, 'PlateSplit balance')
-                : null;
+              const upiUri =
+                displayCurrency === 'INR' && creditor?.upiId
+                  ? buildUpiPayUri(creditor.upiId, creditor.name, pair.netAmountPaise, 'PlateSplit balance')
+                  : null;
 
               return (
                 <li
@@ -136,7 +165,7 @@ export function BalancesView({
                       </span>
                     </div>
                     <span className="shrink-0 text-lg font-extrabold tabular-nums text-stone-900">
-                      {formatINR(pair.netAmountPaise)}
+                      {formatMoney(pair.netAmountPaise, displayCurrency)}
                     </span>
                   </div>
 
@@ -157,7 +186,7 @@ export function BalancesView({
                             c.signedAmountPaise < 0 ? 'text-green-700' : 'text-stone-800'
                           }`}
                         >
-                          {formatINR(c.signedAmountPaise, { signed: pair.contributions.length > 1 })}
+                          {formatMoney(c.signedAmountPaise, displayCurrency, { signed: pair.contributions.length > 1 })}
                         </span>
                       </button>
                     ))}
@@ -174,7 +203,23 @@ export function BalancesView({
                       Mark Paid
                     </button>
 
-                    {creditor?.upiId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReminder({
+                          debtorName: debtor?.name ?? 'Friend',
+                          creditorName: creditor?.name ?? 'Payer',
+                          amountFormatted: formatMoney(pair.netAmountPaise, displayCurrency),
+                          upiId: displayCurrency === 'INR' ? creditor?.upiId : undefined,
+                        })
+                      }
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-bold text-amber-900 transition hover:bg-amber-100"
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                      Remind
+                    </button>
+
+                    {displayCurrency === 'INR' && creditor?.upiId && (
                       <>
                         <button
                           type="button"
@@ -226,7 +271,7 @@ export function BalancesView({
                       )}
                     </div>
                     <p className="text-[11px] text-stone-500 tabular-nums">
-                      {member.outingsCount} {member.outingsCount === 1 ? 'outing' : 'outings'} · Share {formatINR(member.totalShareAcrossOutingsPaise)}
+                      {member.outingsCount} {member.outingsCount === 1 ? 'outing' : 'outings'} · Share {formatMoney(member.totalShareAcrossOutingsPaise, displayCurrency)}
                     </p>
                   </div>
                   <div className="text-right">
@@ -240,8 +285,8 @@ export function BalancesView({
                       }`}
                     >
                       {member.netUnpaidPaise === 0
-                        ? '₹0'
-                        : formatINR(member.netUnpaidPaise, { signed: true })}
+                        ? formatMoney(0, displayCurrency)
+                        : formatMoney(member.netUnpaidPaise, displayCurrency, { signed: true })}
                     </p>
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-400">
                       {member.netUnpaidPaise > 0
@@ -257,6 +302,13 @@ export function BalancesView({
           </ul>
         </section>
       )}
+
+      <ReminderModal
+        open={reminder !== null}
+        reminder={reminder}
+        onClose={() => setReminder(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

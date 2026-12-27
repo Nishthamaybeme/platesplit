@@ -1,6 +1,6 @@
 import { createId } from './id';
 import { computeItemSubtotalPaise, rupeesToPaise } from './money';
-import type { AllocationMode, DiscountScope } from './types';
+import type { AllocationMode, CustomSplitStrategy, DiscountScope } from './types';
 
 export interface ParsedBillItem {
   id: string;
@@ -9,6 +9,8 @@ export interface ParsedBillItem {
   unitPricePaise: number;
   allocation: AllocationMode;
   customAttendeeIds?: string[];
+  customSplitStrategy?: CustomSplitStrategy;
+  customSplitValues?: Record<string, number>;
   included: boolean;
   /** Optional left-column serial number from the printed receipt (e.g. 1..7). */
   serial?: number;

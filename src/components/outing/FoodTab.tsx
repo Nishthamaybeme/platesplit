@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Image as ImageIcon,
   Pencil,
   Plus,
   ScanLine,
@@ -10,10 +11,12 @@ import {
   Users,
 } from 'lucide-react';
 import { getEffectiveDietaryTag } from '../../domain/calculator';
+import { CURRENCY_LIST, formatMoney, type CurrencyCode } from '../../domain/currency';
 import { createId } from '../../domain/id';
-import { computeItemSubtotalPaise, formatINR } from '../../domain/money';
+import { computeItemSubtotalPaise } from '../../domain/money';
 import type {
   AllocationMode,
+  CustomSplitStrategy,
   DietaryTag,
   Discount,
   DiscountScope,
@@ -22,6 +25,13 @@ import type {
   Outing,
   OutingCalculation,
 } from '../../domain/types';
+import {
+  compressReceiptForStorage,
+  deleteLocalReceiptPhoto,
+  loadLocalReceiptPhoto,
+  saveLocalReceiptPhoto,
+} from '../../services/receiptStorage';
+import { getCloudReceiptSignedUrl, uploadCloudReceiptPhoto } from '../../services/supabaseSync';
 import { AmountInput } from '../AmountInput';
 import { CustomAttendeesModal } from '../CustomAttendeesModal';
 import { AllocationBadge, DietDot, DiscountScopeBadge } from '../DietBadge';
@@ -32,6 +42,7 @@ interface FoodTabProps {
   outing: Outing;
   friends: Friend[];
   calc: OutingCalculation;
+  activeRoomId?: string | null;
   onUpdateOuting: (updater: (prev: Outing) => Outing) => void;
   onNotify: (msg: string) => void;
 }
@@ -49,11 +60,24 @@ const DISCOUNT_SCOPES: Array<{ id: DiscountScope; label: string }> = [
   { id: 'non-veg', label: 'Non-Veg only' },
 ];
 
-export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: FoodTabProps) {
+export function FoodTab({
+  outing,
+  friends,
+  calc,
+  activeRoomId = null,
+  onUpdateOuting,
+  onNotify,
+}: FoodTabProps) {
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
+  const currency: CurrencyCode = outing.currency ?? 'INR';
 
   const [detailsOpen, setDetailsOpen] = useState(outing.attendeeIds.length === 0);
   const [overrideOpen, setOverrideOpen] = useState(calc.hasFinalPaidOverride);
+
+  // Saved receipt photo preview state
+  const [savedPhotoOpen, setSavedPhotoOpen] = useState(false);
+  const [savedPhotoUrl, setSavedPhotoUrl] = useState<string | null>(null);
+  const [savedPhotoLoading, setSavedPhotoLoading] = useState(false);
 
   // Item modal state
   const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -63,7 +87,48 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
   const [itemPricePaise, setItemPricePaise] = useState(0);
   const [itemAllocation, setItemAllocation] = useState<AllocationMode>('all');
   const [itemCustomIds, setItemCustomIds] = useState<string[]>([]);
+  const [itemCustomStrategy, setItemCustomStrategy] = useState<CustomSplitStrategy>('equal');
+  const [itemCustomValues, setItemCustomValues] = useState<Record<string, number>>({});
   const [itemError, setItemError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    if (!savedPhotoOpen) return undefined;
+    if (!outing.hasLocalReceiptPhoto && !outing.receiptPhotoPath) {
+      setSavedPhotoUrl(null);
+      return undefined;
+    }
+    setSavedPhotoLoading(true);
+    void (async () => {
+      try {
+        if (outing.hasLocalReceiptPhoto) {
+          const blob = await loadLocalReceiptPhoto(outing.id);
+          if (blob && active) {
+            objectUrl = URL.createObjectURL(blob);
+            setSavedPhotoUrl(objectUrl);
+            setSavedPhotoLoading(false);
+            return;
+          }
+        }
+        if (outing.receiptPhotoPath) {
+          const signed = await getCloudReceiptSignedUrl(outing.receiptPhotoPath);
+          if (signed && active) {
+            setSavedPhotoUrl(signed);
+            setSavedPhotoLoading(false);
+            return;
+          }
+        }
+        if (active) setSavedPhotoUrl(null);
+      } finally {
+        if (active) setSavedPhotoLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [savedPhotoOpen, outing.id, outing.hasLocalReceiptPhoto, outing.receiptPhotoPath]);
 
   // Discount modal state
   const [discModalOpen, setDiscModalOpen] = useState(false);
@@ -85,6 +150,8 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
     setItemPricePaise(0);
     setItemAllocation('all');
     setItemCustomIds([...outing.attendeeIds]);
+    setItemCustomStrategy('equal');
+    setItemCustomValues({});
     setItemError('');
     setItemModalOpen(true);
   };
@@ -98,6 +165,8 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
     setItemCustomIds(
       item.customAttendeeIds.length > 0 ? [...item.customAttendeeIds] : [...outing.attendeeIds],
     );
+    setItemCustomStrategy(item.customSplitStrategy ?? 'equal');
+    setItemCustomValues(item.customSplitValues ? { ...item.customSplitValues } : {});
     setItemError('');
     setItemModalOpen(true);
   };
@@ -128,6 +197,9 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
       unitPricePaise: itemPricePaise,
       allocation: itemAllocation,
       customAttendeeIds: itemAllocation === 'custom' ? itemCustomIds : [],
+      ...(itemAllocation === 'custom' && itemCustomStrategy !== 'equal'
+        ? { customSplitStrategy: itemCustomStrategy, customSplitValues: itemCustomValues }
+        : {}),
     };
 
     onUpdateOuting((prev) => ({
@@ -241,6 +313,25 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
         charges: nextCharges,
       };
     });
+
+    if (payload.sourceFile) {
+      const file = payload.sourceFile;
+      void (async () => {
+        const compressed = await compressReceiptForStorage(file);
+        const savedLocal = await saveLocalReceiptPhoto(outing.id, compressed);
+        const cloudPath = activeRoomId
+          ? await uploadCloudReceiptPhoto(activeRoomId, outing.id, compressed)
+          : null;
+        if (savedLocal || cloudPath) {
+          onUpdateOuting((prev) => ({
+            ...prev,
+            ...(savedLocal ? { hasLocalReceiptPhoto: true } : {}),
+            ...(cloudPath ? { receiptPhotoPath: cloudPath } : {}),
+          }));
+        }
+      })();
+    }
+
     onNotify(`Imported ${payload.items.length} ${payload.items.length === 1 ? 'item' : 'items'} from bill`);
   };
 
@@ -324,6 +415,25 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
                   </select>
                 </div>
               </div>
+              <div>
+                <label htmlFor="detail-currency" className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                  Currency
+                </label>
+                <select
+                  id="detail-currency"
+                  value={currency}
+                  onChange={(e) =>
+                    onUpdateOuting((prev) => ({ ...prev, currency: e.target.value as CurrencyCode }))
+                  }
+                  className="w-full rounded-xl border border-[#DFD7CC] bg-white px-2.5 py-2 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                >
+                  {CURRENCY_LIST.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div>
@@ -393,6 +503,53 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
             <span>{warning.message}</span>
           </div>
         ))}
+
+      {/* Saved receipt photo viewer (IndexedDB local or Supabase Storage cloud) */}
+      {(outing.hasLocalReceiptPhoto || outing.receiptPhotoPath) && (
+        <section className="overflow-hidden rounded-2xl border border-[#E6DFD5] bg-white shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+          <button
+            type="button"
+            onClick={() => setSavedPhotoOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-bold text-stone-800"
+          >
+            <span className="flex items-center gap-2">
+              <ImageIcon className="h-4 w-4 text-teal-700" />
+              Saved Bill Photo {outing.receiptPhotoPath ? '(Cloud Synced)' : '(On Device)'}
+            </span>
+            {savedPhotoOpen ? <ChevronUp className="h-4 w-4 text-stone-400" /> : <ChevronDown className="h-4 w-4 text-stone-400" />}
+          </button>
+          {savedPhotoOpen && (
+            <div className="space-y-2 border-t border-stone-100 bg-stone-50 p-3">
+              {savedPhotoLoading ? (
+                <p className="py-4 text-center text-xs text-stone-500">Loading saved photo…</p>
+              ) : savedPhotoUrl ? (
+                <img
+                  src={savedPhotoUrl}
+                  alt="Saved receipt"
+                  className="max-h-72 w-full rounded-xl object-contain"
+                />
+              ) : (
+                <p className="py-4 text-center text-xs text-stone-500">
+                  Photo is not available on this device.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void deleteLocalReceiptPhoto(outing.id);
+                  setSavedPhotoUrl(null);
+                  setSavedPhotoOpen(false);
+                  onUpdateOuting((prev) => ({ ...prev, hasLocalReceiptPhoto: false }));
+                  onNotify('Removed local bill photo');
+                }}
+                className="w-full rounded-lg border border-red-200 bg-white py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-50"
+              >
+                Remove local copy
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Food items section */}
       <section className="space-y-2.5">
@@ -464,9 +621,14 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
                       <p className="truncate text-sm font-bold text-stone-900">{item.name}</p>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-medium tabular-nums text-stone-500">
-                          {item.qty} × {formatINR(item.unitPricePaise)}
+                          {item.qty} × {formatMoney(item.unitPricePaise, currency)}
                         </span>
                         <AllocationBadge mode={item.allocation} count={recipientCount} />
+                        {item.allocation === 'custom' && item.customSplitStrategy && item.customSplitStrategy !== 'equal' && (
+                          <span className="rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-violet-900">
+                            {item.customSplitStrategy}
+                          </span>
+                        )}
                         {item.allocation === 'custom' && recipientCount > 0 && (
                           <span className="truncate text-[11px] text-stone-400">
                             {breakdown!.recipientIds
@@ -479,7 +641,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
 
                     <div className="flex shrink-0 items-center gap-1">
                       <span className="mr-1 text-sm font-extrabold tabular-nums text-stone-900">
-                        {formatINR(subtotal)}
+                        {formatMoney(subtotal, currency)}
                       </span>
                       <button
                         type="button"
@@ -513,7 +675,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
             Taxes, Fees & Discounts
           </h3>
           <span className="text-xs font-bold tabular-nums text-stone-800">
-            Subtotal {formatINR(calc.foodSubtotalPaise)}
+            Subtotal {formatMoney(calc.foodSubtotalPaise, currency)}
           </span>
         </div>
 
@@ -550,6 +712,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
           </div>
           <AmountInput
             id="charge-tax"
+            currency={currency}
             ariaLabel="GST or Tax amount"
             valuePaise={calc.taxPaise}
             onChangePaise={(paise) =>
@@ -569,6 +732,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
             </label>
             <AmountInput
               id="charge-delivery"
+              currency={currency}
               ariaLabel="Delivery fee"
               valuePaise={outing.charges.deliveryFeePaise}
               onChangePaise={(paise) =>
@@ -585,6 +749,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
             </label>
             <AmountInput
               id="charge-service"
+              currency={currency}
               ariaLabel="Service fee"
               valuePaise={outing.charges.serviceFeePaise}
               onChangePaise={(paise) =>
@@ -601,6 +766,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
             </label>
             <AmountInput
               id="charge-pkg"
+              currency={currency}
               ariaLabel="Packaging fee"
               valuePaise={outing.charges.packagingFeePaise}
               onChangePaise={(paise) =>
@@ -642,7 +808,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <span className="text-xs font-extrabold tabular-nums text-green-700">
-                      -{formatINR(d.amountPaise)}
+                      -{formatMoney(d.amountPaise, currency)}
                     </span>
                     <button
                       type="button"
@@ -682,9 +848,10 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
               <div className="flex items-center gap-2">
                 <div className="flex-1">
                   <AmountInput
+                    currency={currency}
                     ariaLabel="Actual paid override"
                     allowEmptyNull
-                    placeholder={String(calc.computedFinalPayablePaise / 100)}
+                    placeholder={String(currency === 'JPY' ? calc.computedFinalPayablePaise : calc.computedFinalPayablePaise / 100)}
                     valuePaise={outing.charges.finalPaidOverridePaise ?? null}
                     onChangePaise={() => undefined}
                     onChangeNullablePaise={(paise) =>
@@ -711,7 +878,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
                 )}
               </div>
               <p className="text-[11px] text-stone-500">
-                Computed total: {formatINR(calc.computedFinalPayablePaise, { showPaise: 'always' })}. Leave blank to use computed total.
+                Computed total: {formatMoney(calc.computedFinalPayablePaise, currency, { showDecimals: 'always' })}. Leave blank to use computed total.
               </p>
             </div>
           )}
@@ -725,8 +892,8 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
                 Food Tax Multiplier
               </p>
               <p className="mt-0.5 text-[11px] tabular-nums text-teal-900/80">
-                {formatINR(calc.finalFoodPayablePaise, { showPaise: 'always' })} ÷{' '}
-                {formatINR(calc.eligibleFoodSubtotalPaise, { showPaise: 'always' })}
+                {formatMoney(calc.finalFoodPayablePaise, currency, { showDecimals: 'always' })} ÷{' '}
+                {formatMoney(calc.eligibleFoodSubtotalPaise, currency, { showDecimals: 'always' })}
               </p>
             </div>
             <span className="text-xl font-extrabold tabular-nums text-teal-950">
@@ -783,6 +950,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
               </label>
               <AmountInput
                 id="item-price"
+                currency={currency}
                 ariaLabel="Item unit price"
                 valuePaise={itemPricePaise}
                 onChangePaise={setItemPricePaise}
@@ -793,7 +961,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
           <div className="flex items-center justify-between rounded-xl bg-stone-100 px-3.5 py-2 text-xs">
             <span className="font-semibold text-stone-600">Line Subtotal</span>
             <span className="text-sm font-extrabold tabular-nums text-stone-900">
-              {formatINR(previewLineTotal, { showPaise: 'always' })}
+              {formatMoney(previewLineTotal, currency, { showDecimals: 'always' })}
             </span>
           </div>
 
@@ -852,7 +1020,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
             <div className="flex items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/50 px-3 py-2.5">
               <div className="min-w-0">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-violet-800">
-                  Selected ({itemCustomIds.length})
+                  Selected ({itemCustomIds.length}) · {itemCustomStrategy}
                 </p>
                 <p className="truncate text-xs font-semibold text-violet-950">
                   {itemCustomIds.length > 0
@@ -910,6 +1078,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
             </label>
             <AmountInput
               id="disc-amount"
+              currency={currency}
               ariaLabel="Discount amount"
               valuePaise={discAmountPaise}
               onChangePaise={setDiscAmountPaise}
@@ -961,6 +1130,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
         existingItemCount={outing.foodItems.length}
         attendeeIds={outing.attendeeIds}
         friends={friends}
+        currency={currency}
         onApplyImport={handleBillImport}
       />
 
@@ -970,9 +1140,15 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
         attendeeIds={outing.attendeeIds}
         friendsById={friendsById}
         initialSelectedIds={itemCustomIds}
+        initialStrategy={itemCustomStrategy}
+        initialValues={itemCustomValues}
+        lineSubtotalPaise={previewLineTotal}
+        currency={currency}
         onClose={() => setCustomPickerOpen(false)}
-        onConfirm={(selectedIds) => {
+        onConfirm={(selectedIds, strategy, values) => {
           setItemCustomIds(selectedIds);
+          setItemCustomStrategy(strategy);
+          setItemCustomValues(values);
           setItemAllocation('custom');
           setCustomPickerOpen(false);
           if (itemError) setItemError('');

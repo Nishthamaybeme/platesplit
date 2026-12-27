@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Car, ReceiptText, Trash2, UtensilsCrossed } from 'lucide-react';
-import { formatINR } from '../domain/money';
+import { formatMoney } from '../domain/currency';
 import type { Friend, Outing, OutingCalculation } from '../domain/types';
 import { CabsTab } from './outing/CabsTab';
 import { FoodTab } from './outing/FoodTab';
@@ -12,6 +12,7 @@ interface OutingDetailViewProps {
   outing: Outing;
   friends: Friend[];
   calc: OutingCalculation;
+  activeRoomId?: string | null;
   onUpdateOuting: (updater: (prev: Outing) => Outing) => void;
   onDeleteOuting: () => void;
   onTogglePaid: (transferKey: string) => void;
@@ -23,6 +24,7 @@ export function OutingDetailView({
   outing,
   friends,
   calc,
+  activeRoomId = null,
   onUpdateOuting,
   onDeleteOuting,
   onTogglePaid,
@@ -33,6 +35,7 @@ export function OutingDetailView({
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const unpaidCount = calc.transfers.filter((t) => !t.isPaid).length;
+  const currency = outing.currency ?? 'INR';
 
   return (
     <div className="space-y-3.5">
@@ -40,11 +43,11 @@ export function OutingDetailView({
       <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-4 py-3 shadow-[0_1px_6px_rgba(28,25,23,0.03)]">
         <div className="min-w-0">
           <p className="text-[11px] font-semibold text-stone-500">
-            Food {formatINR(calc.finalFoodPayablePaise)}
-            {calc.cabTotalPaise > 0 ? ` + Cabs ${formatINR(calc.cabTotalPaise)}` : ''}
+            Food {formatMoney(calc.finalFoodPayablePaise, currency)}
+            {calc.cabTotalPaise > 0 ? ` + Cabs ${formatMoney(calc.cabTotalPaise, currency)}` : ''}
           </p>
           <p className="text-xl font-extrabold tracking-tight tabular-nums text-stone-900">
-            {formatINR(calc.grandTotalPaise, { showPaise: 'always' })}
+            {formatMoney(calc.grandTotalPaise, currency, { showDecimals: 'always' })}
           </p>
         </div>
 
@@ -132,6 +135,7 @@ export function OutingDetailView({
           outing={outing}
           friends={friends}
           calc={calc}
+          activeRoomId={activeRoomId}
           onUpdateOuting={onUpdateOuting}
           onNotify={onNotify}
         />
@@ -154,6 +158,7 @@ export function OutingDetailView({
           calc={calc}
           onTogglePaid={onTogglePaid}
           onCopyText={onCopyText}
+          onNotify={onNotify}
         />
       )}
     </div>

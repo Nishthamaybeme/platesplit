@@ -1,6 +1,8 @@
+import { isValidCurrencyCode, type CurrencyCode } from './currency';
 import type {
   AllocationMode,
   CabExpense,
+  CustomSplitStrategy,
   DietaryTag,
   Discount,
   DiscountScope,
@@ -14,6 +16,7 @@ export const STORAGE_KEY = 'platesplit_state_v1';
 
 const VALID_DIET: ReadonlySet<DietaryTag> = new Set(['veg', 'non-veg']);
 const VALID_ALLOCATION: ReadonlySet<AllocationMode> = new Set(['veg', 'non-veg', 'all', 'custom']);
+const VALID_CUSTOM_STRATEGY: ReadonlySet<CustomSplitStrategy> = new Set(['equal', 'percent', 'ratio', 'exact']);
 const VALID_DISCOUNT_SCOPE: ReadonlySet<DiscountScope> = new Set(['all', 'veg', 'non-veg']);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -163,6 +166,13 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
         if (!VALID_ALLOCATION.has(allocation)) {
           return { ok: false, error: `Food item "${rawItem.name}" has an invalid allocation mode.` };
         }
+        const strategy = VALID_CUSTOM_STRATEGY.has(rawItem.customSplitStrategy as CustomSplitStrategy)
+          ? (rawItem.customSplitStrategy as CustomSplitStrategy)
+          : undefined;
+        const customSplitValues = sanitizeRecord<number>(
+          rawItem.customSplitValues,
+          (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+        );
         foodItems.push({
           id: rawItem.id,
           name: rawItem.name.trim() || 'Item',
@@ -170,6 +180,8 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
           unitPricePaise: asNonNegativeInt(rawItem.unitPricePaise, 0),
           allocation,
           customAttendeeIds: asStringArray(rawItem.customAttendeeIds),
+          ...(strategy ? { customSplitStrategy: strategy } : {}),
+          ...(Object.keys(customSplitValues).length > 0 ? { customSplitValues } : {}),
         });
       }
     }
@@ -237,12 +249,17 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
       (v): v is boolean => typeof v === 'boolean',
     );
 
+    const currency: CurrencyCode | undefined = isValidCurrencyCode(rawOuting.currency)
+      ? rawOuting.currency
+      : undefined;
+
     outings.push({
       id: rawOuting.id,
       title: rawOuting.title.trim(),
       date: typeof rawOuting.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawOuting.date)
         ? rawOuting.date
         : new Date().toISOString().slice(0, 10),
+      ...(currency ? { currency } : {}),
       payerId: typeof rawOuting.payerId === 'string' ? rawOuting.payerId : '',
       attendeeIds: asStringArray(rawOuting.attendeeIds),
       ...(Object.keys(dietaryOverrides).length > 0 ? { dietaryOverrides } : {}),
@@ -258,6 +275,10 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
       },
       cabExpenses,
       paidTransferKeys,
+      ...(typeof rawOuting.receiptPhotoPath === 'string' && rawOuting.receiptPhotoPath.trim()
+        ? { receiptPhotoPath: rawOuting.receiptPhotoPath.trim() }
+        : {}),
+      ...(rawOuting.hasLocalReceiptPhoto ? { hasLocalReceiptPhoto: true } : {}),
       ...(typeof rawOuting.notes === 'string' && rawOuting.notes.trim()
         ? { notes: rawOuting.notes.trim() }
         : {}),
@@ -270,6 +291,11 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
       version: 1,
       friends,
       outings,
+      ...(isValidCurrencyCode(parsed.defaultCurrency)
+        ? { defaultCurrency: parsed.defaultCurrency }
+        : isValidCurrencyCode(root.defaultCurrency)
+          ? { defaultCurrency: root.defaultCurrency }
+          : {}),
       isSampleData: Boolean(parsed.isSampleData),
     },
   };

@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
+import type { User } from '@supabase/supabase-js';
 import { calculateCumulativeBalances } from './domain/balances';
+import { formatMoney, type CurrencyCode } from './domain/currency';
 import { createEmptyState, createSampleState } from './domain/sampleData';
+import { parseShareHash, type SharedOutingPayload } from './domain/shareLink';
 import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
 import type { Friend, Outing, PlateSplitState } from './domain/types';
 import { useTheme } from './hooks/useTheme';
+import {
+  getSavedActiveRoom,
+  getSupabaseClient,
+  pullRoomState,
+  pushRoomState,
+  subscribeToRoomState,
+  type SyncRoomInfo,
+} from './services/supabaseSync';
 import { BackupView } from './components/BackupView';
 import { BalancesView } from './components/BalancesView';
 import { BottomNav, type AppTab } from './components/BottomNav';
+import { ModalSheet } from './components/ModalSheet';
 import { OutingDetailView } from './components/OutingDetailView';
 import { OutingsListView } from './components/OutingsListView';
 import { SquadView } from './components/SquadView';
+import { SyncView } from './components/SyncView';
 import { Toast } from './components/Toast';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -48,6 +61,20 @@ export function App() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const theme = useTheme();
 
+  // Share-link (#share=...) import preview state
+  const [incomingShare, setIncomingShare] = useState<SharedOutingPayload | null>(null);
+
+  // Supabase auth & live sync room state
+  const [supabaseConfigTick, setSupabaseConfigTick] = useState(0);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [activeRoom, setActiveRoom] = useState<SyncRoomInfo | null>(() => getSavedActiveRoom());
+  const [pendingInviteCode, setPendingInviteCode] = useState('');
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'live' | 'error'>('idle');
+  const isApplyingRemoteRef = useRef(false);
+  const pushTimerRef = useRef<number | null>(null);
+
+  const defaultCurrency: CurrencyCode = state.defaultCurrency ?? 'INR';
+
   useEffect(() => {
     saveStateToStorage(state);
   }, [state]);
@@ -70,8 +97,107 @@ export function App() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
     };
   }, []);
+
+  // Detect ?room=CODE invite query parameter on load
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('room');
+    if (code && code.trim()) {
+      setPendingInviteCode(code.trim().toUpperCase());
+      setActiveTab('sync');
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+    }
+  }, []);
+
+  // Detect #share=... one-way clickable share link on mount & hashchange
+  useEffect(() => {
+    const checkHash = async () => {
+      const result = await parseShareHash(window.location.hash);
+      if (!result) return;
+      if (!result.ok) {
+        notify(result.error);
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+        return;
+      }
+      setIncomingShare(result.payload);
+    };
+    void checkHash();
+    window.addEventListener('hashchange', checkHash);
+    return () => window.removeEventListener('hashchange', checkHash);
+  }, [notify]);
+
+  // Monitor Supabase auth session when configured
+  useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) {
+      setAuthUser(null);
+      return undefined;
+    }
+    let active = true;
+    void client.auth.getUser().then(({ data }) => {
+      if (active) setAuthUser(data.user ?? null);
+    });
+    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
+      if (active) setAuthUser(session?.user ?? null);
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, [supabaseConfigTick]);
+
+  const applyRemoteState = useCallback((remote: PlateSplitState) => {
+    isApplyingRemoteRef.current = true;
+    setState({ ...remote, isSampleData: false });
+    window.setTimeout(() => {
+      isApplyingRemoteRef.current = false;
+    }, 300);
+  }, []);
+
+  // Subscribe to active room live updates
+  useEffect(() => {
+    if (!activeRoom || !authUser) {
+      setSyncStatus('idle');
+      return undefined;
+    }
+    let cancelled = false;
+    setSyncStatus('syncing');
+
+    void pullRoomState(activeRoom.id).then((remote) => {
+      if (cancelled) return;
+      if (remote) applyRemoteState(remote);
+      setSyncStatus('live');
+    });
+
+    const unsub = subscribeToRoomState(activeRoom.id, (remote) => {
+      if (cancelled) return;
+      applyRemoteState(remote);
+      setSyncStatus('live');
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [activeRoom, authUser, applyRemoteState, supabaseConfigTick]);
+
+  // Debounced push of local edits when connected to an active room
+  useEffect(() => {
+    if (!activeRoom || !authUser || isApplyingRemoteRef.current) return undefined;
+    if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+    pushTimerRef.current = window.setTimeout(() => {
+      setSyncStatus('syncing');
+      void pushRoomState(activeRoom.id, state).then((ok) => {
+        setSyncStatus(ok ? 'live' : 'error');
+      });
+    }, 650);
+    return () => {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+    };
+  }, [state, activeRoom, authUser]);
 
   const copyText = useCallback(
     async (text: string, label: string) => {
@@ -198,6 +324,33 @@ export function App() {
     notify('Marked settled across outing(s)');
   };
 
+  const handleAcceptIncomingShare = () => {
+    if (!incomingShare) return;
+    setState((prev) => {
+      const friendIds = new Set(prev.friends.map((f) => f.id));
+      const newFriends = incomingShare.friends.filter((f) => !friendIds.has(f.id));
+      const existsOuting = prev.outings.some((o) => o.id === incomingShare.outing.id);
+      return {
+        ...prev,
+        isSampleData: false,
+        friends: [...prev.friends, ...newFriends],
+        outings: existsOuting
+          ? prev.outings.map((o) => (o.id === incomingShare.outing.id ? incomingShare.outing : o))
+          : [incomingShare.outing, ...prev.outings],
+      };
+    });
+    setActiveTab('outings');
+    setSelectedOutingId(incomingShare.outing.id);
+    setIncomingShare(null);
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    notify(`Imported "${incomingShare.outing.title}"`);
+  };
+
+  const handleDismissIncomingShare = () => {
+    setIncomingShare(null);
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  };
+
   const handleInstallPwa = async () => {
     if (!installPrompt) return;
     await installPrompt.prompt();
@@ -208,6 +361,12 @@ export function App() {
     }
   };
 
+  const incomingPreviewCalc = useMemo(() => {
+    if (!incomingShare) return null;
+    const result = calculateCumulativeBalances([incomingShare.outing], incomingShare.friends);
+    return result.outingCalculations[incomingShare.outing.id] ?? null;
+  }, [incomingShare]);
+
   const headerTitle =
     activeTab === 'outings'
       ? activeOuting
@@ -217,7 +376,9 @@ export function App() {
         ? 'Balances'
         : activeTab === 'squad'
           ? 'Squad'
-          : 'Backup & App';
+          : activeTab === 'sync'
+            ? 'Live Sync'
+            : 'Backup & App';
 
   return (
     <div className="min-h-dvh bg-[#F4F1EC] md:py-5">
@@ -247,7 +408,7 @@ export function App() {
             </h1>
             {activeTab === 'outings' && !activeOuting && (
               <p className="text-[11px] font-medium text-stone-500">
-                Fair veg/non-veg, GST & cab splits
+                Fair veg/non-veg, GST &amp; cab splits
               </p>
             )}
           </div>
@@ -259,11 +420,7 @@ export function App() {
             title={theme.isDark ? 'Switch to light mode' : 'Switch to dark mode'}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E6DFD5] bg-white text-stone-600 transition hover:bg-stone-50 hover:text-stone-900"
           >
-            {theme.isDark ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
+            {theme.isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </header>
 
@@ -274,6 +431,7 @@ export function App() {
               friends={state.friends}
               outings={state.outings}
               balances={balances}
+              defaultCurrency={defaultCurrency}
               isSampleData={Boolean(state.isSampleData)}
               onSelectOuting={(id) => setSelectedOutingId(id)}
               onCreateOuting={handleCreateOuting}
@@ -290,6 +448,7 @@ export function App() {
               outing={activeOuting}
               friends={state.friends}
               calc={balances.outingCalculations[activeOuting.id]}
+              activeRoomId={activeRoom && authUser ? activeRoom.id : null}
               onUpdateOuting={(updater) => handleUpdateOuting(activeOuting.id, updater)}
               onDeleteOuting={() => handleDeleteOuting(activeOuting.id)}
               onTogglePaid={(key) => handleTogglePaid(activeOuting.id, key)}
@@ -301,6 +460,8 @@ export function App() {
           {activeTab === 'balances' && (
             <BalancesView
               friends={state.friends}
+              outings={state.outings}
+              defaultCurrency={defaultCurrency}
               balances={balances}
               onMarkPairSettled={handleMarkPairSettled}
               onOpenOuting={(id) => {
@@ -308,6 +469,7 @@ export function App() {
                 setSelectedOutingId(id);
               }}
               onCopyText={copyText}
+              onNotify={notify}
             />
           )}
 
@@ -321,11 +483,31 @@ export function App() {
             />
           )}
 
+          {activeTab === 'sync' && (
+            <SyncView
+              state={state}
+              user={authUser}
+              activeRoom={activeRoom}
+              pendingInviteCode={pendingInviteCode}
+              syncStatus={syncStatus}
+              onUserChange={setAuthUser}
+              onActiveRoomChange={setActiveRoom}
+              onClearPendingInviteCode={() => setPendingInviteCode('')}
+              onApplyRemoteState={applyRemoteState}
+              onCopyText={copyText}
+              onNotify={notify}
+              onConfigChanged={() => setSupabaseConfigTick((t) => t + 1)}
+            />
+          )}
+
           {activeTab === 'backup' && (
             <BackupView
               state={state}
               themeMode={theme.mode}
               onChangeThemeMode={theme.setMode}
+              onChangeDefaultCurrency={(nextCurrency) =>
+                setState((prev) => ({ ...prev, defaultCurrency: nextCurrency }))
+              }
               canInstallPwa={Boolean(installPrompt)}
               onInstallPwa={handleInstallPwa}
               onImportState={(next) => {
@@ -350,8 +532,53 @@ export function App() {
           activeTab={activeTab}
           onSelect={handleSelectTab}
           unpaidCount={balances.netPairs.length}
+          isRoomLive={Boolean(activeRoom && authUser && syncStatus === 'live')}
         />
       </div>
+
+      {/* Incoming one-way #share= outing modal */}
+      <ModalSheet
+        open={incomingShare !== null}
+        onClose={handleDismissIncomingShare}
+        title="Shared Outing Received"
+        subtitle="Preview this shared bill before importing it to your device."
+      >
+        {incomingShare && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[#E6DFD5] bg-stone-50 p-3.5 text-sm">
+              <p className="font-bold text-stone-900">{incomingShare.outing.title}</p>
+              <p className="mt-0.5 text-xs text-stone-500">
+                {incomingShare.outing.date} · {incomingShare.friends.length} friends ·{' '}
+                {incomingShare.outing.foodItems.length} food item(s)
+              </p>
+              {incomingPreviewCalc && (
+                <p className="mt-2 text-lg font-extrabold tabular-nums text-teal-900">
+                  {formatMoney(
+                    incomingPreviewCalc.grandTotalPaise,
+                    incomingShare.outing.currency ?? 'INR',
+                  )}
+                </p>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleDismissIncomingShare}
+                className="min-h-[46px] rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-semibold text-stone-700"
+              >
+                Ignore
+              </button>
+              <button
+                type="button"
+                onClick={handleAcceptIncomingShare}
+                className="min-h-[46px] flex-1 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800"
+              >
+                Import to My PlateSplit
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalSheet>
 
       <Toast message={toast} />
     </div>

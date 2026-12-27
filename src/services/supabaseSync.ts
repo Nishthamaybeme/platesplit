@@ -1,0 +1,350 @@
+import { createClient, type RealtimeChannel, type SupabaseClient, type User } from '@supabase/supabase-js';
+import type { ParsedReceipt } from '../domain/receiptParser';
+import { parseAndValidateBackupJson } from '../domain/storage';
+import type { PlateSplitState } from '../domain/types';
+import { parseStructuredBillJson } from './geminiBillScanner';
+
+const SUPABASE_CONFIG_KEY = 'platesplit_supabase_config_v1';
+const ACTIVE_ROOM_KEY = 'platesplit_active_room_v1';
+
+export interface SupabaseConfig {
+  url: string;
+  anonKey: string;
+}
+
+export interface SyncRoomInfo {
+  id: string;
+  inviteCode: string;
+  name: string;
+}
+
+export function getSupabaseConfig(): SupabaseConfig | null {
+  // Build-time env vars (optional, for hosting a pre-wired Supabase project)
+  const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+  const envKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+  if (envUrl?.trim() && envKey?.trim()) {
+    return { url: envUrl.trim(), anonKey: envKey.trim() };
+  }
+
+  try {
+    const raw = window.localStorage.getItem(SUPABASE_CONFIG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SupabaseConfig>;
+    if (typeof parsed.url === 'string' && parsed.url.trim() && typeof parsed.anonKey === 'string' && parsed.anonKey.trim()) {
+      return { url: parsed.url.trim(), anonKey: parsed.anonKey.trim() };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveSupabaseConfig(config: SupabaseConfig | null): void {
+  try {
+    if (!config || !config.url.trim() || !config.anonKey.trim()) {
+      window.localStorage.removeItem(SUPABASE_CONFIG_KEY);
+      cachedClient = null;
+      cachedClientSig = '';
+      return;
+    }
+    window.localStorage.setItem(
+      SUPABASE_CONFIG_KEY,
+      JSON.stringify({ url: config.url.trim(), anonKey: config.anonKey.trim() }),
+    );
+    cachedClient = null;
+    cachedClientSig = '';
+  } catch {
+    // ignore
+  }
+}
+
+export function getSavedActiveRoom(): SyncRoomInfo | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_ROOM_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SyncRoomInfo>;
+    if (parsed.id && parsed.inviteCode && parsed.name) {
+      return { id: parsed.id, inviteCode: parsed.inviteCode, name: parsed.name };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveActiveRoom(room: SyncRoomInfo | null): void {
+  try {
+    if (!room) window.localStorage.removeItem(ACTIVE_ROOM_KEY);
+    else window.localStorage.setItem(ACTIVE_ROOM_KEY, JSON.stringify(room));
+  } catch {
+    // ignore
+  }
+}
+
+let cachedClient: SupabaseClient | null = null;
+let cachedClientSig = '';
+
+export function getSupabaseClient(): SupabaseClient | null {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return null;
+  const sig = `${cfg.url}::${cfg.anonKey}`;
+  if (cachedClient && cachedClientSig === sig) return cachedClient;
+  cachedClient = createClient(cfg.url, cfg.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  });
+  cachedClientSig = sig;
+  return cachedClient;
+}
+
+export function isSupabaseConfigured(): boolean {
+  return getSupabaseConfig() !== null;
+}
+
+export async function getCurrentUser(): Promise<User | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const { data } = await client.auth.getUser();
+  return data.user ?? null;
+}
+
+export async function sendMagicLinkSignIn(email: string): Promise<{ ok: boolean; message: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, message: 'Connect a Supabase project first.' };
+  const redirectTo = `${window.location.origin}${window.location.pathname}`;
+  const { error } = await client.auth.signInWithOtp({
+    email: email.trim(),
+    options: { emailRedirectTo: redirectTo },
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: true, message: 'Check your email for the sign-in magic link!' };
+}
+
+export async function signOutSupabase(): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  await client.auth.signOut();
+  saveActiveRoom(null);
+}
+
+function makeInviteCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 6; i += 1) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+}
+
+export function buildRoomInviteUrl(inviteCode: string): string {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}?room=${encodeURIComponent(inviteCode.toUpperCase())}`;
+}
+
+export async function createSyncRoom(
+  name: string,
+  displayName: string,
+  initialState: PlateSplitState,
+): Promise<{ ok: true; room: SyncRoomInfo } | { ok: false; error: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, error: 'Supabase not configured.' };
+  const { data: userRes } = await client.auth.getUser();
+  const user = userRes.user;
+  if (!user) return { ok: false, error: 'Sign in first to create a shared squad room.' };
+
+  const inviteCode = makeInviteCode();
+  const { data: roomRow, error: roomErr } = await client
+    .from('rooms')
+    .insert({
+      invite_code: inviteCode,
+      name: name.trim() || 'Shared Squad',
+      default_currency: initialState.defaultCurrency ?? 'INR',
+      created_by: user.id,
+    })
+    .select('id, invite_code, name')
+    .single();
+
+  if (roomErr || !roomRow) {
+    return { ok: false, error: roomErr?.message ?? 'Could not create room.' };
+  }
+
+  await client.from('room_members').insert({
+    room_id: roomRow.id,
+    user_id: user.id,
+    display_name: displayName.trim() || user.email?.split('@')[0] || 'Member',
+    role: 'owner',
+  });
+
+  await client.from('room_state').upsert({
+    room_id: roomRow.id,
+    state_json: {
+      version: 1,
+      friends: initialState.friends,
+      outings: initialState.outings,
+      defaultCurrency: initialState.defaultCurrency ?? 'INR',
+    },
+    updated_by: user.id,
+    updated_at: new Date().toISOString(),
+  });
+
+  const room: SyncRoomInfo = {
+    id: roomRow.id,
+    inviteCode: roomRow.invite_code,
+    name: roomRow.name,
+  };
+  saveActiveRoom(room);
+  return { ok: true, room };
+}
+
+export async function joinSyncRoomByCode(
+  inviteCode: string,
+  displayName: string,
+): Promise<{ ok: true; room: SyncRoomInfo; state: PlateSplitState | null } | { ok: false; error: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, error: 'Supabase not configured.' };
+  const { data: userRes } = await client.auth.getUser();
+  if (!userRes.user) return { ok: false, error: 'Sign in first to join a shared squad room.' };
+
+  const { data, error } = await client.rpc('join_room_by_code', {
+    p_code: inviteCode.trim().toUpperCase(),
+    p_display_name: displayName.trim() || userRes.user.email?.split('@')[0] || 'Member',
+  });
+
+  if (error || !data || !Array.isArray(data) || data.length === 0) {
+    return { ok: false, error: error?.message ?? 'Room code not found. Check the invite link.' };
+  }
+
+  const row = data[0] as { id: string; invite_code: string; name: string };
+  const room: SyncRoomInfo = {
+    id: row.id,
+    inviteCode: row.invite_code,
+    name: row.name,
+  };
+  saveActiveRoom(room);
+  const remoteState = await pullRoomState(room.id);
+  return { ok: true, room, state: remoteState };
+}
+
+export async function pullRoomState(roomId: string): Promise<PlateSplitState | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const { data, error } = await client
+    .from('room_state')
+    .select('state_json')
+    .eq('room_id', roomId)
+    .maybeSingle();
+  if (error || !data?.state_json) return null;
+  const parsed = parseAndValidateBackupJson(JSON.stringify(data.state_json));
+  return parsed.ok ? parsed.state : null;
+}
+
+export async function pushRoomState(roomId: string, state: PlateSplitState): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+  const { data: userRes } = await client.auth.getUser();
+  if (!userRes.user) return false;
+  const { error } = await client.from('room_state').upsert({
+    room_id: roomId,
+    state_json: {
+      version: 1,
+      friends: state.friends,
+      outings: state.outings,
+      defaultCurrency: state.defaultCurrency ?? 'INR',
+    },
+    updated_by: userRes.user.id,
+    updated_at: new Date().toISOString(),
+  });
+  return !error;
+}
+
+export function subscribeToRoomState(
+  roomId: string,
+  onRemoteState: (state: PlateSplitState) => void,
+): () => void {
+  const client = getSupabaseClient();
+  if (!client) return () => undefined;
+
+  const channel: RealtimeChannel = client
+    .channel(`room_state:${roomId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'room_state',
+        filter: `room_id=eq.${roomId}`,
+      },
+      (payload) => {
+        const nextJson = (payload.new as { state_json?: unknown } | null)?.state_json;
+        if (!nextJson) return;
+        const parsed = parseAndValidateBackupJson(JSON.stringify(nextJson));
+        if (parsed.ok) onRemoteState(parsed.state);
+      },
+    )
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(channel);
+  };
+}
+
+export async function uploadCloudReceiptPhoto(
+  roomId: string,
+  outingId: string,
+  blob: Blob,
+): Promise<string | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const path = `${roomId}/${outingId}.jpg`;
+  const { error } = await client.storage
+    .from('receipt-photos')
+    .upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+  return error ? null : path;
+}
+
+export async function getCloudReceiptSignedUrl(path: string): Promise<string | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const { data, error } = await client.storage
+    .from('receipt-photos')
+    .createSignedUrl(path, 3600);
+  return error ? null : data.signedUrl;
+}
+
+/**
+ * Calls the optional Supabase Edge Function `scan-receipt` (which holds GEMINI_API_KEY
+ * as a server secret so end users never need their own API key or Copy Prompt).
+ */
+export async function scanReceiptViaSupabaseEdge(
+  file: File,
+): Promise<{ parsed: ParsedReceipt; rawJson: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error('Connect Supabase with the scan-receipt Edge Function first.');
+  }
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  const base64 = btoa(binary);
+
+  const { data, error } = await client.functions.invoke('scan-receipt', {
+    body: {
+      mimeType: file.type || 'image/jpeg',
+      base64,
+    },
+  });
+
+  if (error) {
+    throw new Error(error.message || 'Server AI receipt scan failed.');
+  }
+  const rawJson = typeof data?.rawJson === 'string' ? data.rawJson : JSON.stringify(data ?? {});
+  const parsed = parseStructuredBillJson(rawJson);
+  if (!parsed) {
+    throw new Error('Server AI scanner returned unexpected output.');
+  }
+  return { parsed, rawJson };
+}

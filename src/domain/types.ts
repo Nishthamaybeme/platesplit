@@ -1,6 +1,10 @@
+import type { CurrencyCode } from './currency';
+
 export type DietaryTag = 'veg' | 'non-veg';
 
 export type AllocationMode = 'veg' | 'non-veg' | 'all' | 'custom';
+
+export type CustomSplitStrategy = 'equal' | 'percent' | 'ratio' | 'exact';
 
 export type DiscountScope = 'all' | 'veg' | 'non-veg';
 
@@ -16,11 +20,20 @@ export interface FoodItem {
   id: string;
   name: string;
   qty: number;
-  /** Unit price in integer paise (₹1 = 100 paise). Line total is qty * unitPricePaise. */
+  /** Unit price in integer minor units (e.g. paise/cents; 1 JPY = 1 unit). Line total is qty * unitPricePaise. */
   unitPricePaise: number;
   allocation: AllocationMode;
   /** Selected attendee IDs used when allocation === 'custom'. */
   customAttendeeIds: string[];
+  /** Split strategy when allocation === 'custom' (defaults to 'equal'). */
+  customSplitStrategy?: CustomSplitStrategy;
+  /**
+   * Per-attendee values when allocation === 'custom':
+   *  - 'percent': percentage points (e.g. 60, 40)
+   *  - 'ratio': relative share weight (e.g. 2, 1)
+   *  - 'exact': exact integer minor units (e.g. paise/cents)
+   */
+  customSplitValues?: Record<string, number>;
 }
 
 export interface Discount {
@@ -70,6 +83,8 @@ export interface Outing {
   title: string;
   /** ISO calendar date YYYY-MM-DD. */
   date: string;
+  /** Optional ISO currency code (defaults to 'INR'). */
+  currency?: CurrencyCode;
   payerId: string;
   attendeeIds: string[];
   /** Optional per-outing dietary override so past bills remain stable. */
@@ -79,6 +94,9 @@ export interface Outing {
   cabExpenses: CabExpense[];
   /** Map of `${debtorId}::${creditorId}` -> true when settled. */
   paidTransferKeys: Record<string, boolean>;
+  /** Optional Supabase Storage path or local IndexedDB flag when a receipt photo is saved. */
+  receiptPhotoPath?: string;
+  hasLocalReceiptPhoto?: boolean;
   notes?: string;
 }
 
@@ -86,6 +104,7 @@ export interface PlateSplitState {
   version: 1;
   friends: Friend[];
   outings: Outing[];
+  defaultCurrency?: CurrencyCode;
   isSampleData?: boolean;
 }
 
@@ -93,6 +112,7 @@ export type CalculationWarningCode =
   | 'no_attendees'
   | 'unallocated_item'
   | 'custom_attendee_outside_outing'
+  | 'custom_split_mismatch'
   | 'discount_fallback_attendees'
   | 'unallocated_discount'
   | 'discount_exceeds_eligible'

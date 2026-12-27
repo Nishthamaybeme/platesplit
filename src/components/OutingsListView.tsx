@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Calendar, Car, CheckCircle2, ChevronRight, Plus, ReceiptText, Sparkles } from 'lucide-react';
+import { CURRENCY_LIST, formatMoney, type CurrencyCode } from '../domain/currency';
 import { createId } from '../domain/id';
-import { formatINR } from '../domain/money';
 import type { CumulativeBalances, Friend, Outing } from '../domain/types';
 import { AvatarBadge, DietDot } from './DietBadge';
 import { ModalSheet } from './ModalSheet';
@@ -10,6 +10,7 @@ interface OutingsListViewProps {
   friends: Friend[];
   outings: Outing[];
   balances: CumulativeBalances;
+  defaultCurrency: CurrencyCode;
   isSampleData: boolean;
   onSelectOuting: (outingId: string) => void;
   onCreateOuting: (outing: Outing) => void;
@@ -31,6 +32,7 @@ export function OutingsListView({
   friends,
   outings,
   balances,
+  defaultCurrency,
   isSampleData,
   onSelectOuting,
   onCreateOuting,
@@ -40,6 +42,7 @@ export function OutingsListView({
   const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency);
   const [payerId, setPayerId] = useState('');
   const [attendeeIds, setAttendeeIds] = useState<string[]>([]);
   const [error, setError] = useState('');
@@ -56,10 +59,18 @@ export function OutingsListView({
     [outings],
   );
 
+  const mixedCurrencies = useMemo(() => {
+    const set = new Set<CurrencyCode>(outings.map((o) => o.currency ?? 'INR'));
+    return set.size > 1;
+  }, [outings]);
+  const summaryCurrency: CurrencyCode =
+    outings.length === 1 ? (outings[0].currency ?? 'INR') : defaultCurrency;
+
   const openCreateModal = () => {
     const defaultPayer = sortedFriends[0]?.id ?? '';
     setTitle('');
     setDate(new Date().toISOString().slice(0, 10));
+    setCurrency(defaultCurrency);
     setPayerId(defaultPayer);
     setAttendeeIds(friends.map((f) => f.id));
     setError('');
@@ -88,6 +99,7 @@ export function OutingsListView({
       id: createId('o'),
       title: trimmed,
       date: date || new Date().toISOString().slice(0, 10),
+      currency,
       payerId: chosenPayer,
       attendeeIds,
       foodItems: [],
@@ -133,8 +145,13 @@ export function OutingsListView({
               Total Group Spend
             </p>
             <p className="mt-1 text-3xl font-extrabold tracking-tight tabular-nums">
-              {formatINR(balances.totalGroupSpendPaise)}
+              {mixedCurrencies ? 'Multi-currency' : formatMoney(balances.totalGroupSpendPaise, summaryCurrency)}
             </p>
+            {mixedCurrencies && (
+              <p className="mt-0.5 text-[11px] font-medium text-teal-100">
+                Totals shown per outing currency
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -153,11 +170,15 @@ export function OutingsListView({
           </div>
           <div className="px-2">
             <p className="text-[10px] font-medium uppercase tracking-wide text-teal-100">Pending</p>
-            <p className="mt-0.5 text-sm font-bold tabular-nums">{formatINR(balances.totalUnpaidPaise)}</p>
+            <p className="mt-0.5 text-sm font-bold tabular-nums">
+              {mixedCurrencies ? 'Mixed' : formatMoney(balances.totalUnpaidPaise, summaryCurrency)}
+            </p>
           </div>
           <div className="px-2">
             <p className="text-[10px] font-medium uppercase tracking-wide text-teal-100">Settled</p>
-            <p className="mt-0.5 text-sm font-bold tabular-nums">{formatINR(balances.totalSettledPaise)}</p>
+            <p className="mt-0.5 text-sm font-bold tabular-nums">
+              {mixedCurrencies ? 'Mixed' : formatMoney(balances.totalSettledPaise, summaryCurrency)}
+            </p>
           </div>
         </div>
       </div>
@@ -187,6 +208,7 @@ export function OutingsListView({
         <ul className="space-y-3">
           {sortedOutings.map((outing) => {
             const calc = balances.outingCalculations[outing.id];
+            const oCur = outing.currency ?? 'INR';
             const payer = friendsById.get(outing.payerId);
             const unpaidTransfers = calc.transfers.filter((t) => !t.isPaid).length;
             const visibleAttendees = outing.attendeeIds.slice(0, 5);
@@ -213,7 +235,7 @@ export function OutingsListView({
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       <span className="text-base font-extrabold tabular-nums text-stone-900">
-                        {formatINR(calc.grandTotalPaise)}
+                        {formatMoney(calc.grandTotalPaise, oCur)}
                       </span>
                       <ChevronRight className="h-4 w-4 text-stone-400 transition group-hover:translate-x-0.5 group-hover:text-teal-700" />
                     </div>
@@ -222,7 +244,7 @@ export function OutingsListView({
                   {/* Chips row */}
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     <span className="rounded-lg bg-stone-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-stone-700">
-                      Food {formatINR(calc.finalFoodPayablePaise)}
+                      Food {formatMoney(calc.finalFoodPayablePaise, oCur)}
                     </span>
                     {calc.eligibleFoodSubtotalPaise > 0 && (
                       <span className="rounded-lg bg-teal-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-teal-800">
@@ -232,7 +254,7 @@ export function OutingsListView({
                     {calc.cabTotalPaise > 0 && (
                       <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-amber-900">
                         <Car className="h-3 w-3" />
-                        {outing.cabExpenses.length} {outing.cabExpenses.length === 1 ? 'cab' : 'cabs'} · {formatINR(calc.cabTotalPaise)}
+                        {outing.cabExpenses.length} {outing.cabExpenses.length === 1 ? 'cab' : 'cabs'} · {formatMoney(calc.cabTotalPaise, oCur)}
                       </span>
                     )}
                   </div>
@@ -355,6 +377,24 @@ export function OutingsListView({
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div>
+              <label htmlFor="outing-currency" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+                Currency
+              </label>
+              <select
+                id="outing-currency"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              >
+                {CURRENCY_LIST.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>

@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, Car, Info, Pencil, Plus, Trash2 } from 'lucide-react';
+import { formatMoney } from '../../domain/currency';
 import { createId } from '../../domain/id';
-import { formatINR, splitEqually } from '../../domain/money';
+import { splitEqually } from '../../domain/money';
 import type { CabExpense, Friend, Outing, OutingCalculation } from '../../domain/types';
 import { AmountInput } from '../AmountInput';
 import { ModalSheet } from '../ModalSheet';
@@ -18,6 +19,7 @@ const CAB_PRESETS = ['Uber going', 'Auto back', 'Cab home', 'Parking / Valet'];
 
 export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: CabsTabProps) {
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
+  const currency = outing.currency ?? 'INR';
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CabExpense | null>(null);
@@ -68,7 +70,7 @@ export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: Cab
       return;
     }
     if (amountPaise <= 0) {
-      setError('Enter an amount greater than ₹0.');
+      setError('Enter an amount greater than 0.');
       return;
     }
     if (attendeeIds.length === 0) {
@@ -124,7 +126,7 @@ export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: Cab
             Cabs & Misc ({outing.cabExpenses.length})
           </h3>
           <p className="text-xs font-semibold tabular-nums text-stone-800">
-            Total {formatINR(calc.cabTotalPaise, { showPaise: 'always' })}
+            Total {formatMoney(calc.cabTotalPaise, currency, { showDecimals: 'always' })}
           </p>
         </div>
         <button
@@ -195,7 +197,7 @@ export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: Cab
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     <span className="mr-1 text-base font-extrabold tabular-nums text-stone-900">
-                      {formatINR(cab.amountPaise)}
+                      {formatMoney(cab.amountPaise, currency)}
                     </span>
                     <button
                       type="button"
@@ -231,7 +233,7 @@ export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: Cab
                       >
                         {friendsById.get(id)?.name ?? 'Unknown'}{' '}
                         <span className="font-bold text-stone-900">
-                          {formatINR(breakdown.sharesPaise[id] ?? 0)}
+                          {formatMoney(breakdown.sharesPaise[id] ?? 0, currency)}
                         </span>
                       </span>
                     ))}
@@ -288,6 +290,7 @@ export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: Cab
               </label>
               <AmountInput
                 id="cab-amount"
+                currency={currency}
                 ariaLabel="Cab or misc amount"
                 valuePaise={amountPaise}
                 onChangePaise={(paise) => {
@@ -364,7 +367,7 @@ export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: Cab
                     </span>
                     {checked && amountPaise > 0 && (
                       <span className="shrink-0 text-[11px] font-bold tabular-nums text-amber-900">
-                        {formatINR(share)}
+                        {formatMoney(share, currency)}
                       </span>
                     )}
                   </label>
@@ -406,7 +409,7 @@ export function CabsTab({ outing, friends, calc, onUpdateOuting, onNotify }: Cab
                           </span>
                           {checked && amountPaise > 0 && (
                             <span className="shrink-0 text-[11px] font-bold tabular-nums text-amber-900">
-                              {formatINR(share)}
+                              {formatMoney(share, currency)}
                             </span>
                           )}
                         </label>

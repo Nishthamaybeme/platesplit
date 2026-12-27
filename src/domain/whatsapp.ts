@@ -1,4 +1,4 @@
-import { formatINR } from './money';
+import { formatMoney, type CurrencyCode } from './currency';
 import type { CumulativeBalances, Friend, Outing, OutingCalculation } from './types';
 
 export function buildUpiPayUri(upiId: string, name: string, amountPaise: number, note: string): string {
@@ -17,10 +17,11 @@ export function formatOutingWhatsAppSummary(
   calc: OutingCalculation,
   friendsById: Map<string, Friend>,
 ): string {
+  const currency = outing.currency ?? 'INR';
   const payer = friendsById.get(calc.payerId);
   const lines: string[] = [];
 
-  lines.push(`*${outing.title}* — ${formatINR(calc.grandTotalPaise)}`);
+  lines.push(`*${outing.title}* — ${formatMoney(calc.grandTotalPaise, currency)}`);
 
   const upiCreditors = new Set<string>();
   const pendingTransfers = calc.transfers.filter((t) => !t.isPaid);
@@ -33,17 +34,17 @@ export function formatOutingWhatsAppSummary(
       const debtor = friendsById.get(transfer.debtorId)?.name ?? 'Unknown';
       const creditorFriend = friendsById.get(transfer.creditorId);
       const creditor = creditorFriend?.name ?? 'Unknown';
-      lines.push(`• ${debtor} owes ${creditor} *${formatINR(transfer.amountPaise)}*`);
-      if (creditorFriend?.upiId) upiCreditors.add(creditorFriend.id);
+      lines.push(`• ${debtor} owes ${creditor} *${formatMoney(transfer.amountPaise, currency)}*`);
+      if (currency === 'INR' && creditorFriend?.upiId) upiCreditors.add(creditorFriend.id);
     }
     for (const transfer of paidTransfers) {
       const debtor = friendsById.get(transfer.debtorId)?.name ?? 'Unknown';
       const creditor = friendsById.get(transfer.creditorId)?.name ?? 'Unknown';
-      lines.push(`• ${debtor} → ${creditor} ${formatINR(transfer.amountPaise)} ✅ Paid`);
+      lines.push(`• ${debtor} → ${creditor} ${formatMoney(transfer.amountPaise, currency)} ✅ Paid`);
     }
   }
 
-  if (pendingTransfers.length > 0 && upiCreditors.size === 0 && payer?.upiId) {
+  if (currency === 'INR' && pendingTransfers.length > 0 && upiCreditors.size === 0 && payer?.upiId) {
     upiCreditors.add(payer.id);
   }
 
@@ -63,6 +64,7 @@ export function formatOutingWhatsAppSummary(
 export function formatBalancesWhatsAppSummary(
   balances: CumulativeBalances,
   friendsById: Map<string, Friend>,
+  currency: CurrencyCode = 'INR',
 ): string {
   const lines: string[] = [];
 
@@ -72,15 +74,15 @@ export function formatBalancesWhatsAppSummary(
     return lines.join('\n');
   }
 
-  lines.push(`*PlateSplit · Balances* (Pending: *${formatINR(balances.totalUnpaidPaise)}*)`);
+  lines.push(`*PlateSplit · Balances* (Pending: *${formatMoney(balances.totalUnpaidPaise, currency)}*)`);
 
   const upiCreditors = new Set<string>();
   for (const pair of balances.netPairs) {
     const debtor = friendsById.get(pair.debtorId)?.name ?? 'Unknown';
     const creditorFriend = friendsById.get(pair.creditorId);
     const creditor = creditorFriend?.name ?? 'Unknown';
-    lines.push(`• ${debtor} owes ${creditor} *${formatINR(pair.netAmountPaise)}*`);
-    if (creditorFriend?.upiId) upiCreditors.add(creditorFriend.id);
+    lines.push(`• ${debtor} owes ${creditor} *${formatMoney(pair.netAmountPaise, currency)}*`);
+    if (currency === 'INR' && creditorFriend?.upiId) upiCreditors.add(creditorFriend.id);
   }
 
   if (upiCreditors.size > 0) {

@@ -137,8 +137,57 @@ export function calculateOuting(
       continue;
     }
 
-    const sharesPaise = splitEqually(subtotalPaise, recipientIds);
-    allocatedFoodSubtotalPaise += subtotalPaise;
+    let sharesPaise: Record<string, number>;
+    if (item.allocation === 'custom' && item.customSplitStrategy && item.customSplitStrategy !== 'equal') {
+      const values = item.customSplitValues ?? {};
+      if (item.customSplitStrategy === 'percent') {
+        const entries = recipientIds.map((id) => ({
+          id,
+          weight: Number.isFinite(values[id]) && values[id] > 0 ? values[id] : 0,
+        }));
+        const percentSum = entries.reduce((s, e) => s + e.weight, 0);
+        if (Math.abs(percentSum - 100) > 0.01) {
+          warnings.push({
+            code: 'custom_split_mismatch',
+            entityId: item.id,
+            message: `"${item.name}" percentages sum to ${percentSum.toFixed(1)}% instead of 100%; scaled proportionally.`,
+          });
+        }
+        sharesPaise = percentSum > 0
+          ? apportionByWeights(subtotalPaise, entries)
+          : splitEqually(subtotalPaise, recipientIds);
+      } else if (item.customSplitStrategy === 'ratio') {
+        const entries = recipientIds.map((id) => ({
+          id,
+          weight: Number.isFinite(values[id]) && values[id] > 0 ? values[id] : 0,
+        }));
+        const ratioSum = entries.reduce((s, e) => s + e.weight, 0);
+        sharesPaise = ratioSum > 0
+          ? apportionByWeights(subtotalPaise, entries)
+          : splitEqually(subtotalPaise, recipientIds);
+      } else {
+        // 'exact': use explicit minor-unit amounts per recipient; warn if sum differs from subtotal
+        sharesPaise = {};
+        let exactSum = 0;
+        for (const id of recipientIds) {
+          const v = sanitizeNonNegativeInt(values[id] ?? 0);
+          sharesPaise[id] = v;
+          exactSum += v;
+        }
+        if (exactSum !== subtotalPaise) {
+          warnings.push({
+            code: 'custom_split_mismatch',
+            entityId: item.id,
+            message: `"${item.name}" exact shares do not equal the item subtotal (difference of ${Math.abs(subtotalPaise - exactSum)} minor units).`,
+          });
+        }
+      }
+    } else {
+      sharesPaise = splitEqually(subtotalPaise, recipientIds);
+    }
+
+    const allocatedThisItem = Object.values(sharesPaise).reduce((s, v) => s + v, 0);
+    allocatedFoodSubtotalPaise += allocatedThisItem;
 
     for (const [memberId, share] of Object.entries(sharesPaise)) {
       addToMap(foodPreTaxByMember, memberId, share);

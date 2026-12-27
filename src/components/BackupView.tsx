@@ -13,6 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { CURRENCY_LIST, type CurrencyCode } from '../domain/currency';
 import { exportBackupJson, parseAndValidateBackupJson } from '../domain/storage';
 import type { PlateSplitState } from '../domain/types';
 import type { ThemeMode } from '../hooks/useTheme';
@@ -21,6 +22,7 @@ interface BackupViewProps {
   state: PlateSplitState;
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
+  onChangeDefaultCurrency: (currency: CurrencyCode) => void;
   canInstallPwa: boolean;
   onInstallPwa: () => void;
   onImportState: (next: PlateSplitState) => void;
@@ -34,6 +36,7 @@ export function BackupView({
   state,
   themeMode,
   onChangeThemeMode,
+  onChangeDefaultCurrency,
   canInstallPwa,
   onInstallPwa,
   onImportState,
@@ -133,6 +136,31 @@ export function BackupView({
             );
           })}
         </div>
+      </section>
+
+      {/* Default currency */}
+      <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+        <label htmlFor="default-currency" className="block text-sm font-bold text-stone-900">
+          Default Currency
+        </label>
+        <p className="mt-0.5 text-xs text-stone-500">
+          Used for new outings (existing outings keep their own currency).
+        </p>
+        <select
+          id="default-currency"
+          value={state.defaultCurrency ?? 'INR'}
+          onChange={(e) => {
+            onChangeDefaultCurrency(e.target.value as CurrencyCode);
+            onNotify(`Default currency set to ${e.target.value}`);
+          }}
+          className="mt-3 w-full rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+        >
+          {CURRENCY_LIST.map((c) => (
+            <option key={c.code} value={c.code}>
+              {c.label}
+            </option>
+          ))}
+        </select>
       </section>
 
       {/* Local storage status */}
