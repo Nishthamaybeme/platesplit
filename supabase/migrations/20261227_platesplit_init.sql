@@ -34,6 +34,8 @@ create table if not exists public.room_state (
   updated_at timestamptz not null default now()
 );
 
+create index if not exists idx_room_state_updated_by on public.room_state (updated_by);
+
 create table if not exists public.push_subscriptions (
   id uuid primary key default gen_random_uuid(),
   room_id uuid not null references public.rooms (id) on delete cascade,
@@ -68,6 +70,9 @@ as $$
       and rm.user_id = (select auth.uid())
   );
 $$;
+
+revoke all on function public.is_room_member(uuid) from public, anon;
+grant execute on function public.is_room_member(uuid) to authenticated;
 
 -- Rooms policies
 drop policy if exists "rooms_select_member_or_creator" on public.rooms;
@@ -174,7 +179,7 @@ begin
 end;
 $$;
 
-revoke all on function public.join_room_by_code(text, text) from public;
+revoke all on function public.join_room_by_code(text, text) from public, anon;
 grant execute on function public.join_room_by_code(text, text) to authenticated;
 
 -- Enable Postgres Realtime on room_state so every member updates live
@@ -213,6 +218,10 @@ create policy "receipt_photos_update_member"
   on storage.objects for update
   to authenticated
   using (
+    bucket_id = 'receipt-photos'
+    and public.is_room_member(((storage.foldername(name))[1])::uuid)
+  )
+  with check (
     bucket_id = 'receipt-photos'
     and public.is_room_member(((storage.foldername(name))[1])::uuid)
   );

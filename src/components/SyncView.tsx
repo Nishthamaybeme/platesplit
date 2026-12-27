@@ -8,11 +8,18 @@ import {
   Loader2,
   LogOut,
   Mail,
+  MessageCircle,
   Plus,
   RefreshCw,
+  Share2,
   Users,
 } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
+import {
+  buildInviteMessage,
+  buildWhatsAppInviteUrl,
+  shareInviteViaSheet,
+} from '../services/contacts';
 import {
   buildRoomInviteUrl,
   createSyncRoom,
@@ -419,6 +426,40 @@ export function SyncView({
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
                   Sync Now
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <a
+                  href={buildWhatsAppInviteUrl(
+                    buildInviteMessage({
+                      roomCode: activeRoom.inviteCode,
+                      inviteUrl: buildRoomInviteUrl(activeRoom.inviteCode),
+                    }),
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  WhatsApp Invite
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = buildRoomInviteUrl(activeRoom.inviteCode);
+                    const text = buildInviteMessage({ roomCode: activeRoom.inviteCode, inviteUrl: url });
+                    void shareInviteViaSheet({
+                      title: `Join ${activeRoom.name} on PlateSplit`,
+                      text,
+                      url,
+                    }).then((r) => {
+                      if (r === 'unsupported') onCopyText(url, 'Invite link copied!');
+                    });
+                  }}
+                  className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share to Contacts
                 </button>
               </div>
               <button

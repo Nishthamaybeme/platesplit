@@ -1,23 +1,48 @@
 import { useState } from 'react';
-import { CreditCard, Pencil, Plus, Trash2, UserPlus } from 'lucide-react';
+import {
+  Contact,
+  Copy,
+  CreditCard,
+  MessageCircle,
+  MessageSquare,
+  Pencil,
+  Plus,
+  Share2,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
 import { createId } from '../domain/id';
 import type { DietaryTag, Friend, Outing } from '../domain/types';
+import {
+  buildInviteMessage,
+  buildSmsInviteUrl,
+  buildWhatsAppInviteUrl,
+  isContactPickerSupported,
+  pickContactsFromDevice,
+  shareInviteViaSheet,
+} from '../services/contacts';
 import { AvatarBadge, DietDot } from './DietBadge';
 import { ModalSheet } from './ModalSheet';
 
 interface SquadViewProps {
   friends: Friend[];
   outings: Outing[];
+  activeRoomCode?: string | null;
+  inviteUrl: string;
   onSaveFriend: (friend: Friend) => void;
   onDeleteFriend: (friendId: string) => void;
+  onCopyText: (text: string, label: string) => void;
   onNotify: (msg: string) => void;
 }
 
 export function SquadView({
   friends,
   outings,
+  activeRoomCode = null,
+  inviteUrl,
   onSaveFriend,
   onDeleteFriend,
+  onCopyText,
   onNotify,
 }: SquadViewProps) {
   const [modalOpen, setModalOpen] = useState(false);
@@ -26,9 +51,13 @@ export function SquadView({
   const [dietaryTag, setDietaryTag] = useState<DietaryTag>('veg');
   const [isPayer, setIsPayer] = useState(false);
   const [upiId, setUpiId] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [inviteFriend, setInviteFriend] = useState<Friend | null>(null);
 
+  const contactsSupported = isContactPickerSupported();
   const vegCount = friends.filter((f) => f.dietaryTag === 'veg').length;
   const nonVegCount = friends.length - vegCount;
   const payerCount = friends.filter((f) => f.isPayer).length;
@@ -39,6 +68,8 @@ export function SquadView({
     setDietaryTag('veg');
     setIsPayer(friends.length === 0);
     setUpiId('');
+    setPhone('');
+    setEmail('');
     setError('');
     setModalOpen(true);
   };
@@ -49,8 +80,40 @@ export function SquadView({
     setDietaryTag(friend.dietaryTag);
     setIsPayer(friend.isPayer);
     setUpiId(friend.upiId ?? '');
+    setPhone(friend.phone ?? '');
+    setEmail(friend.email ?? '');
     setError('');
     setModalOpen(true);
+  };
+
+  const handleImportFromContacts = async () => {
+    const res = await pickContactsFromDevice();
+    if (!res.ok) {
+      onNotify(res.message);
+      return;
+    }
+    if (res.contacts.length === 0) return;
+
+    const existingNames = new Set(friends.map((f) => f.name.trim().toLowerCase()));
+    let added = 0;
+    for (const contact of res.contacts) {
+      if (existingNames.has(contact.name.trim().toLowerCase())) continue;
+      existingNames.add(contact.name.trim().toLowerCase());
+      onSaveFriend({
+        id: createId('f'),
+        name: contact.name,
+        dietaryTag: 'veg',
+        isPayer: false,
+        ...(contact.phone ? { phone: contact.phone } : {}),
+        ...(contact.email ? { email: contact.email } : {}),
+      });
+      added += 1;
+    }
+    onNotify(
+      added > 0
+        ? `Imported ${added} contact${added === 1 ? '' : 's'} — tap edit to adjust Veg/NV`
+        : 'Those contacts are already in your squad',
+    );
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -61,12 +124,16 @@ export function SquadView({
       return;
     }
     const cleanUpi = upiId.trim();
+    const cleanPhone = phone.trim();
+    const cleanEmail = email.trim();
     onSaveFriend({
       id: editing?.id ?? createId('f'),
       name: trimmed,
       dietaryTag,
       isPayer,
       ...(cleanUpi ? { upiId: cleanUpi } : {}),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanEmail ? { email: cleanEmail } : {}),
     });
     setModalOpen(false);
     onNotify(editing ? `Updated ${trimmed}` : `Added ${trimmed} to squad`);
@@ -79,6 +146,30 @@ export function SquadView({
         o.payerId === friendId ||
         o.cabExpenses.some((c) => c.attendeeIds.includes(friendId) || c.payerId === friendId),
     ).length;
+
+  const inviteMsg = inviteFriend
+    ? buildInviteMessage({
+        friendName: inviteFriend.name,
+        roomCode: activeRoomCode ?? undefined,
+        inviteUrl,
+      })
+    : '';
+
+  const handleNativeShare = async (friend: Friend) => {
+    const text = buildInviteMessage({
+      friendName: friend.name,
+      roomCode: activeRoomCode ?? undefined,
+      inviteUrl,
+    });
+    const outcome = await shareInviteViaSheet({
+      title: 'Join my PlateSplit Squad',
+      text,
+      url: inviteUrl,
+    });
+    if (outcome === 'unsupported') {
+      onCopyText(inviteUrl, 'Invite link copied!');
+    }
+  };
 
   return (
     <div className="space-y-4 pb-6">
@@ -114,6 +205,37 @@ export function SquadView({
             <CreditCard className="h-3 w-3" /> {payerCount} {payerCount === 1 ? 'Payer' : 'Payers'}
           </span>
         </div>
+
+        <div className="mt-3 grid grid-cols-2 gap-2 border-t border-stone-100 pt-3">
+          <button
+            type="button"
+            onClick={() => void handleImportFromContacts()}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 text-xs font-bold text-stone-800 transition hover:bg-stone-100"
+          >
+            <Contact className="h-3.5 w-3.5 text-teal-700" />
+            {contactsSupported ? 'Pick Contacts' : 'Contacts Tip'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const msg = buildInviteMessage({
+                roomCode: activeRoomCode ?? undefined,
+                inviteUrl,
+              });
+              void shareInviteViaSheet({
+                title: 'Join PlateSplit',
+                text: msg,
+                url: inviteUrl,
+              }).then((r) => {
+                if (r === 'unsupported') onCopyText(inviteUrl, 'App invite link copied!');
+              });
+            }}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-900 transition hover:bg-teal-100"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            {activeRoomCode ? 'Invite to Room' : 'Share App Link'}
+          </button>
+        </div>
       </div>
 
       {/* Empty state */}
@@ -124,7 +246,7 @@ export function SquadView({
           </div>
           <h3 className="mt-3 text-base font-bold text-stone-900">No squad members yet</h3>
           <p className="mt-1 text-sm text-stone-500">
-            Add friends with their default Veg/Non-Veg preference and optional UPI ID.
+            Add friends with their Veg/Non-Veg preference, phone/email, and optional UPI ID.
           </p>
           <button
             type="button"
@@ -140,12 +262,20 @@ export function SquadView({
           {friends.map((friend) => {
             const usedIn = outingUsageCount(friend.id);
             const isConfirming = confirmDeleteId === friend.id;
+            const subtitle = [
+              friend.upiId || '',
+              friend.phone || '',
+              usedIn > 0 ? `${usedIn} ${usedIn === 1 ? 'outing' : 'outings'}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+
             return (
               <li
                 key={friend.id}
                 className="rounded-2xl border border-[#E6DFD5] bg-white p-3.5 shadow-[0_1px_6px_rgba(28,25,23,0.03)] transition"
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2.5">
                   <AvatarBadge name={friend.name} seed={friend.id} size="md" />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -161,26 +291,34 @@ export function SquadView({
                       )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-stone-500">
-                      {friend.upiId ? friend.upiId : 'No UPI ID saved'}
-                      {usedIn > 0 ? ` · ${usedIn} ${usedIn === 1 ? 'outing' : 'outings'}` : ''}
+                      {subtitle || 'No UPI or phone saved'}
                     </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setInviteFriend(friend)}
+                      aria-label={`Invite ${friend.name}`}
+                      className="flex h-8 items-center gap-1 rounded-lg bg-emerald-50 px-2 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-100"
+                    >
+                      <Share2 className="h-3 w-3" />
+                      Invite
+                    </button>
                     <button
                       type="button"
                       onClick={() => openEdit(friend)}
                       aria-label={`Edit ${friend.name}`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
                     >
-                      <Pencil className="h-4 w-4" />
+                      <Pencil className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(isConfirming ? null : friend.id)}
                       aria-label={`Delete ${friend.name}`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl text-stone-400 transition hover:bg-red-50 hover:text-red-700"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-400 transition hover:bg-red-50 hover:text-red-700"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -220,6 +358,7 @@ export function SquadView({
         </ul>
       )}
 
+      {/* Add / Edit friend modal */}
       <ModalSheet
         open={modalOpen}
         onClose={() => setModalOpen(false)}
@@ -292,6 +431,36 @@ export function SquadView({
             />
           </label>
 
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="friend-phone" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+                Phone <span className="font-medium normal-case text-stone-400">(for WhatsApp/SMS)</span>
+              </label>
+              <input
+                id="friend-phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="e.g. +919876543210"
+                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="friend-email" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+                Email <span className="font-medium normal-case text-stone-400">(optional)</span>
+              </label>
+              <input
+                id="friend-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="e.g. meera@gmail.com"
+                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              />
+            </div>
+          </div>
+
           <div>
             <label htmlFor="friend-upi" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
               UPI ID <span className="font-medium normal-case text-stone-400">(optional)</span>
@@ -313,6 +482,60 @@ export function SquadView({
             {editing ? 'Save Changes' : 'Add to Squad'}
           </button>
         </form>
+      </ModalSheet>
+
+      {/* Invite friend modal */}
+      <ModalSheet
+        open={inviteFriend !== null}
+        onClose={() => setInviteFriend(null)}
+        title={inviteFriend ? `Invite ${inviteFriend.name}` : 'Invite Friend'}
+        subtitle={
+          activeRoomCode
+            ? `Sends your live room link (code ${activeRoomCode}) so bills stay synced.`
+            : 'Sends your PlateSplit install link so they can add it to their home screen.'
+        }
+      >
+        {inviteFriend && (
+          <div className="space-y-2.5">
+            <a
+              href={buildWhatsAppInviteUrl(inviteMsg, inviteFriend.phone)}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => onNotify('Opening WhatsApp invite')}
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
+            >
+              <MessageCircle className="h-4 w-4" />
+              Send on WhatsApp {inviteFriend.phone ? `(${inviteFriend.phone})` : ''}
+            </a>
+
+            <a
+              href={buildSmsInviteUrl(inviteMsg, inviteFriend.phone)}
+              onClick={() => onNotify('Opening SMS invite')}
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-bold text-stone-800 transition hover:bg-stone-50"
+            >
+              <MessageSquare className="h-4 w-4 text-teal-700" />
+              Send via SMS
+            </a>
+
+            <button
+              type="button"
+              onClick={() => void handleNativeShare(inviteFriend)}
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
+            >
+              <Share2 className="h-4 w-4" />
+              Share via Apps / Contacts
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onCopyText(inviteUrl, 'Invite link copied!')}
+              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 px-4 text-xs font-bold text-stone-700 hover:bg-stone-100"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Copy Invite Link
+            </button>
+          </div>
+        )}
       </ModalSheet>
     </div>
   );

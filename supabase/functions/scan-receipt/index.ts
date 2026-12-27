@@ -1,12 +1,6 @@
 // Supabase Edge Function: scan-receipt
 // Holds GEMINI_API_KEY as a server-side secret so PlateSplit users never need
 // to paste an API key or use Copy Prompt to scan faded/curved thermal bills.
-//
-// Deploy:
-//   supabase secrets set GEMINI_API_KEY=your_free_google_ai_studio_key
-//   supabase functions deploy scan-receipt
-
-import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -31,26 +25,23 @@ Skip headers, addresses, GSTIN, totals/taxes inside items, and free 0-price add-
 
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 
-serve(async (req) => {
+Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: CORS_HEADERS });
   }
 
   const apiKey = Deno.env.get('GEMINI_API_KEY');
   if (!apiKey) {
-    return new Response(
-      JSON.stringify({ error: 'Server GEMINI_API_KEY secret is not configured.' }),
-      { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
+    return Response.json(
+      { error: 'Server GEMINI_API_KEY secret is not configured yet. Add it in Supabase Edge Function secrets.' },
+      { status: 500, headers: CORS_HEADERS },
     );
   }
 
   try {
     const { mimeType, base64 } = await req.json();
     if (!base64 || typeof base64 !== 'string') {
-      return new Response(JSON.stringify({ error: 'Missing base64 image.' }), {
-        status: 400,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
+      return Response.json({ error: 'Missing base64 image.' }, { status: 400, headers: CORS_HEADERS });
     }
 
     let lastStatus = 500;
@@ -89,20 +80,11 @@ serve(async (req) => {
 
       const data = await res.json();
       const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-      return new Response(JSON.stringify({ rawJson, model }), {
-        status: 200,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
+      return Response.json({ rawJson, model }, { status: 200, headers: CORS_HEADERS });
     }
 
-    return new Response(JSON.stringify({ error: lastError }), {
-      status: lastStatus,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    return Response.json({ error: lastError }, { status: lastStatus, headers: CORS_HEADERS });
   } catch (err) {
-    return new Response(JSON.stringify({ error: String(err) }), {
-      status: 500,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    return Response.json({ error: String(err) }, { status: 500, headers: CORS_HEADERS });
   }
 });

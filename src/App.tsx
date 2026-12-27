@@ -9,6 +9,7 @@ import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
 import type { Friend, Outing, PlateSplitState } from './domain/types';
 import { useTheme } from './hooks/useTheme';
 import {
+  buildRoomInviteUrl,
   getSavedActiveRoom,
   getSupabaseClient,
   pullRoomState,
@@ -477,8 +478,15 @@ export function App() {
             <SquadView
               friends={state.friends}
               outings={state.outings}
+              activeRoomCode={activeRoom && authUser ? activeRoom.inviteCode : null}
+              inviteUrl={
+                activeRoom && authUser
+                  ? buildRoomInviteUrl(activeRoom.inviteCode)
+                  : `${window.location.origin}${window.location.pathname}`
+              }
               onSaveFriend={handleSaveFriend}
               onDeleteFriend={handleDeleteFriend}
+              onCopyText={copyText}
               onNotify={notify}
             />
           )}

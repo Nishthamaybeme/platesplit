@@ -14,6 +14,8 @@ export interface Friend {
   dietaryTag: DietaryTag;
   isPayer: boolean;
   upiId?: string;
+  phone?: string;
+  email?: string;
 }
 
 export interface FoodItem {

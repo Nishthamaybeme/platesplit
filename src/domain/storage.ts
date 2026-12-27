@@ -127,6 +127,12 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
     const upiId = typeof rawFriend.upiId === 'string' && rawFriend.upiId.trim()
       ? rawFriend.upiId.trim()
       : undefined;
+    const phone = typeof rawFriend.phone === 'string' && rawFriend.phone.trim()
+      ? rawFriend.phone.trim()
+      : undefined;
+    const email = typeof rawFriend.email === 'string' && rawFriend.email.trim()
+      ? rawFriend.email.trim()
+      : undefined;
 
     friends.push({
       id: rawFriend.id,
@@ -134,6 +140,8 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
       dietaryTag: rawFriend.dietaryTag as DietaryTag,
       isPayer: Boolean(rawFriend.isPayer),
       ...(upiId ? { upiId } : {}),
+      ...(phone ? { phone } : {}),
+      ...(email ? { email } : {}),
     });
   }
 
