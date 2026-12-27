@@ -602,10 +602,12 @@ describe('cumulative balances, Mark Paid toggle, netting, WhatsApp & backup JSON
     );
     expect(outingSummary).toContain('*Friday Koramangala Dinner*');
     expect(outingSummary).toContain('arjun.k@okicici');
-    expect(outingSummary).toContain('Cabs & Misc');
+    expect(outingSummary).toContain('owes');
+    expect(outingSummary).not.toContain('Items subtotal');
 
     const balancesSummary = formatBalancesWhatsAppSummary(balances, friendsMap);
-    expect(balancesSummary).toContain('PlateSplit · Cumulative Balances');
+    expect(balancesSummary).toContain('*PlateSplit · Balances*');
+    expect(balancesSummary).toContain('owes');
 
     const json = exportBackupJson(sample);
     const parsed = parseAndValidateBackupJson(json);
