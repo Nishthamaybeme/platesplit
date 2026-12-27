@@ -3,7 +3,7 @@ import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import { calculateCumulativeBalances } from './domain/balances';
 import { formatMoney, type CurrencyCode } from './domain/currency';
-import { createEmptyState, createSampleState } from './domain/sampleData';
+import { createEmptyState, createMeFriend, createSampleState } from './domain/sampleData';
 import { parseShareHash, type SharedOutingPayload } from './domain/shareLink';
 import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
 import type { Friend, Outing, PlateSplitState } from './domain/types';
@@ -240,12 +240,25 @@ export function App() {
   const handleSaveFriend = (friend: Friend) => {
     setState((prev) => {
       const exists = prev.friends.some((f) => f.id === friend.id);
+      if (exists) {
+        return {
+          ...prev,
+          isSampleData: false,
+          friends: prev.friends.map((f) => (f.id === friend.id ? friend : f)),
+        };
+      }
+      // If user starts from an empty squad and adds their first friend, auto-include "You".
+      if (prev.friends.length === 0 && !friend.isMe) {
+        return {
+          ...prev,
+          isSampleData: false,
+          friends: [createMeFriend(authUser?.email), friend],
+        };
+      }
       return {
         ...prev,
         isSampleData: false,
-        friends: exists
-          ? prev.friends.map((f) => (f.id === friend.id ? friend : f))
-          : [...prev.friends, friend],
+        friends: [...prev.friends, friend],
       };
     });
   };
@@ -437,8 +450,8 @@ export function App() {
               onSelectOuting={(id) => setSelectedOutingId(id)}
               onCreateOuting={handleCreateOuting}
               onClearSample={() => {
-                setState(createEmptyState());
-                notify('Cleared sample data — ready for your first squad!');
+                setState(createEmptyState(createMeFriend(authUser?.email)));
+                notify('Cleared sample data — you are added to your new squad!');
               }}
               onGoToSquad={() => handleSelectTab('squad')}
             />
@@ -484,6 +497,8 @@ export function App() {
                   ? buildRoomInviteUrl(activeRoom.inviteCode)
                   : `${window.location.origin}${window.location.pathname}`
               }
+              currentUserEmail={authUser?.email}
+              isSampleData={Boolean(state.isSampleData)}
               onSaveFriend={handleSaveFriend}
               onDeleteFriend={handleDeleteFriend}
               onCopyText={copyText}
@@ -527,7 +542,7 @@ export function App() {
                 setSelectedOutingId(null);
               }}
               onClearAll={() => {
-                setState(createEmptyState());
+                setState(createEmptyState(createMeFriend(authUser?.email)));
                 setSelectedOutingId(null);
               }}
               onCopyText={copyText}

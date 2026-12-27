@@ -29,6 +29,8 @@ interface SquadViewProps {
   outings: Outing[];
   activeRoomCode?: string | null;
   inviteUrl: string;
+  currentUserEmail?: string;
+  isSampleData?: boolean;
   onSaveFriend: (friend: Friend) => void;
   onDeleteFriend: (friendId: string) => void;
   onCopyText: (text: string, label: string) => void;
@@ -40,6 +42,8 @@ export function SquadView({
   outings,
   activeRoomCode = null,
   inviteUrl,
+  currentUserEmail,
+  isSampleData = false,
   onSaveFriend,
   onDeleteFriend,
   onCopyText,
@@ -58,9 +62,35 @@ export function SquadView({
   const [inviteFriend, setInviteFriend] = useState<Friend | null>(null);
 
   const contactsSupported = isContactPickerSupported();
+  const hasMe = friends.some((f) => f.isMe);
   const vegCount = friends.filter((f) => f.dietaryTag === 'veg').length;
   const nonVegCount = friends.length - vegCount;
   const payerCount = friends.filter((f) => f.isPayer).length;
+
+  const openAddMe = () => {
+    const derivedName = currentUserEmail
+      ? currentUserEmail
+          .split('@')[0]
+          .replace(/[._-]+/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase())
+      : 'You';
+    setEditing({
+      id: friends.some((f) => f.id === 'f_me') ? createId('f') : 'f_me',
+      name: derivedName || 'You',
+      dietaryTag: 'veg',
+      isPayer: true,
+      isMe: true,
+      ...(currentUserEmail ? { email: currentUserEmail } : {}),
+    });
+    setName(derivedName || 'You');
+    setDietaryTag('veg');
+    setIsPayer(true);
+    setUpiId('');
+    setPhone('');
+    setEmail(currentUserEmail ?? '');
+    setError('');
+    setModalOpen(true);
+  };
 
   const openAdd = () => {
     setEditing(null);
@@ -131,6 +161,7 @@ export function SquadView({
       name: trimmed,
       dietaryTag,
       isPayer,
+      ...(editing?.isMe ? { isMe: true } : {}),
       ...(cleanUpi ? { upiId: cleanUpi } : {}),
       ...(cleanPhone ? { phone: cleanPhone } : {}),
       ...(cleanEmail ? { email: cleanEmail } : {}),
@@ -238,6 +269,25 @@ export function SquadView({
         </div>
       </div>
 
+      {/* Prompt to add yourself when existing custom squad has no "You" member */}
+      {!hasMe && !isSampleData && friends.length > 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50/80 px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-teal-950">You aren&apos;t in this squad yet</p>
+            <p className="text-[11px] text-teal-800">
+              Add yourself so every bill splits between you and your friends.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openAddMe}
+            className="shrink-0 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white hover:bg-teal-800"
+          >
+            Add Me
+          </button>
+        </div>
+      )}
+
       {/* Empty state */}
       {friends.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[#D8CFC3] bg-white/70 px-6 py-10 text-center">
@@ -282,6 +332,11 @@ export function SquadView({
                       <span className="truncate text-sm font-bold text-stone-900">
                         {friend.name}
                       </span>
+                      {friend.isMe && (
+                        <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-900">
+                          You
+                        </span>
+                      )}
                       <DietDot tag={friend.dietaryTag} size="xs" />
                       {friend.isPayer && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-800">
@@ -295,15 +350,17 @@ export function SquadView({
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setInviteFriend(friend)}
-                      aria-label={`Invite ${friend.name}`}
-                      className="flex h-8 items-center gap-1 rounded-lg bg-emerald-50 px-2 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-100"
-                    >
-                      <Share2 className="h-3 w-3" />
-                      Invite
-                    </button>
+                    {!friend.isMe && (
+                      <button
+                        type="button"
+                        onClick={() => setInviteFriend(friend)}
+                        aria-label={`Invite ${friend.name}`}
+                        className="flex h-8 items-center gap-1 rounded-lg bg-emerald-50 px-2 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-100"
+                      >
+                        <Share2 className="h-3 w-3" />
+                        Invite
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEdit(friend)}
@@ -362,8 +419,12 @@ export function SquadView({
       <ModalSheet
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editing ? 'Edit Friend' : 'Add Friend'}
-        subtitle="Default dietary tag can be overridden per outing if needed."
+        title={editing?.isMe ? 'Your Profile' : editing ? 'Edit Friend' : 'Add Friend'}
+        subtitle={
+          editing?.isMe
+            ? 'Set your name, Veg/Non-Veg default, and UPI ID so friends can pay you.'
+            : 'Default dietary tag can be overridden per outing if needed.'
+        }
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

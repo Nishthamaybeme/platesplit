@@ -50,7 +50,13 @@ export function OutingsListView({
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
 
   const sortedFriends = useMemo(
-    () => [...friends].sort((a, b) => Number(b.isPayer) - Number(a.isPayer) || a.name.localeCompare(b.name)),
+    () =>
+      [...friends].sort(
+        (a, b) =>
+          Number(Boolean(b.isMe)) - Number(Boolean(a.isMe)) ||
+          Number(b.isPayer) - Number(a.isPayer) ||
+          a.name.localeCompare(b.name),
+      ),
     [friends],
   );
 
@@ -193,15 +199,17 @@ export function OutingsListView({
           <p className="mt-1 text-sm text-stone-500">
             {friends.length === 0
               ? 'Start by adding your friends in Squad, then create your first dinner or brunch bill.'
-              : 'Create an outing to add Veg/Non-Veg items, GST, discounts, and separate cabs.'}
+              : friends.length === 1 && friends[0].isMe
+                ? 'You are in the squad! Add at least one friend to split bills with.'
+                : 'Create an outing to add Veg/Non-Veg items, GST, discounts, and separate cabs.'}
           </p>
           <button
             type="button"
-            onClick={friends.length === 0 ? onGoToSquad : openCreateModal}
+            onClick={friends.length === 0 || (friends.length === 1 && friends[0].isMe) ? onGoToSquad : openCreateModal}
             className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition hover:bg-teal-800"
           >
             <Plus className="h-4 w-4" />
-            {friends.length === 0 ? 'Add Squad First' : 'Create First Outing'}
+            {friends.length === 0 || (friends.length === 1 && friends[0].isMe) ? 'Add Squad First' : 'Create First Outing'}
           </button>
         </div>
       ) : (

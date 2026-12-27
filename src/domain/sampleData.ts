@@ -1,10 +1,28 @@
 import { makeTransferKey } from './calculator';
-import type { PlateSplitState } from './types';
+import type { Friend, PlateSplitState } from './types';
 
-export function createEmptyState(): PlateSplitState {
+export function createMeFriend(email?: string): Friend {
+  const cleanEmail = email?.trim() || undefined;
+  const derivedName = cleanEmail
+    ? cleanEmail
+        .split('@')[0]
+        .replace(/[._-]+/g, ' ')
+        .replace(/\b\w/g, (c) => c.toUpperCase())
+    : 'You';
+  return {
+    id: 'f_me',
+    name: derivedName || 'You',
+    dietaryTag: 'veg',
+    isPayer: true,
+    isMe: true,
+    ...(cleanEmail ? { email: cleanEmail } : {}),
+  };
+}
+
+export function createEmptyState(initialMe?: Friend): PlateSplitState {
   return {
     version: 1,
-    friends: [],
+    friends: initialMe ? [initialMe] : [],
     outings: [],
     isSampleData: false,
   };

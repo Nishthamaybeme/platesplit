@@ -13,6 +13,7 @@ export interface Friend {
   name: string;
   dietaryTag: DietaryTag;
   isPayer: boolean;
+  isMe?: boolean;
   upiId?: string;
   phone?: string;
   email?: string;

@@ -139,6 +139,7 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
       name: rawFriend.name.trim(),
       dietaryTag: rawFriend.dietaryTag as DietaryTag,
       isPayer: Boolean(rawFriend.isPayer),
+      ...(rawFriend.isMe ? { isMe: true } : {}),
       ...(upiId ? { upiId } : {}),
       ...(phone ? { phone } : {}),
       ...(email ? { email } : {}),
