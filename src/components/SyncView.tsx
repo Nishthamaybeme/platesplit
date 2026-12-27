@@ -29,7 +29,10 @@ import {
   saveRoomInviteForFriend,
   saveSupabaseConfig,
   sendMagicLinkSignIn,
+  signInWithEmailPassword,
+  signInWithGoogleOAuth,
   signOutSupabase,
+  signUpWithEmailPassword,
   upsertMyProfile,
   verifyEmailOtpCode,
   type PendingRoomInvite,
@@ -97,6 +100,9 @@ export function SyncView({
   const [keyDraft, setKeyDraft] = useState(existingCfg?.anonKey ?? '');
 
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authTab, setAuthTab] = useState<'password' | 'magic'>('password');
+  const [isSignUp, setIsSignUp] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
 
@@ -137,6 +143,54 @@ export function SyncView({
     onConfigChanged();
   };
 
+  const formatAuthError = (msg: string): string => {
+    if (/rate limit/i.test(msg)) {
+      return 'Supabase’s free built-in email limit (~2 emails/hour) was reached. Use Password Sign-In (0 emails!), enable Google Sign-In in Supabase, or wait ~1 hour for the email limit to reset.';
+    }
+    if (/provider is not enabled|unsupported provider/i.test(msg)) {
+      return 'Google Sign-In is not turned on in Supabase yet. Enable it once under Supabase Dashboard → Authentication → Providers → Google.';
+    }
+    return msg;
+  };
+
+  const handleGoogleSignIn = async () => {
+    setBusy(true);
+    setFeedback(null);
+    const res = await signInWithGoogleOAuth();
+    if (!res.ok) {
+      setFeedback({ ok: false, text: formatAuthError(res.message) });
+      setBusy(false);
+    }
+  };
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || password.length < 6) {
+      setFeedback({ ok: false, text: 'Enter your email and a password of at least 6 characters.' });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    if (isSignUp) {
+      const res = await signUpWithEmailPassword(email, password);
+      if (res.ok && res.user) {
+        onUserChange(res.user);
+        setPassword('');
+        onNotify('Account created & signed in!');
+      }
+      setFeedback({ ok: res.ok, text: res.ok ? res.message : formatAuthError(res.message) });
+    } else {
+      const res = await signInWithEmailPassword(email, password);
+      if (res.ok && res.user) {
+        onUserChange(res.user);
+        setPassword('');
+        onNotify('Signed in!');
+      }
+      setFeedback({ ok: res.ok, text: res.ok ? res.message : formatAuthError(res.message) });
+    }
+    setBusy(false);
+  };
+
   const handleMagicLink = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim()) return;
@@ -144,7 +198,12 @@ export function SyncView({
     setFeedback(null);
     const res = await sendMagicLinkSignIn(email);
     if (res.ok) setOtpSent(true);
-    setFeedback({ ok: res.ok, text: res.ok ? 'Check your email! Tap the sign-in link OR enter the 6-digit code below.' : res.message });
+    setFeedback({
+      ok: res.ok,
+      text: res.ok
+        ? 'Check your email! Tap the sign-in link OR enter the 6-digit code below.'
+        : formatAuthError(res.message),
+    });
     setBusy(false);
   };
 
@@ -447,53 +506,135 @@ export function SyncView({
         </p>
       )}
 
-      {/* Secure Verified Email Login (ONLY secure free option — prevents spoofing & bot spam) */}
+      {/* Secure Verified Login: Google (1-tap, zero rate limits) or Email + Password / Magic Link */}
       {configured && !user && (
         <section className="space-y-3 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4.5 w-4.5 text-emerald-700" />
-            <h3 className="text-sm font-bold text-stone-900">Secure Sign In (Verified Email)</h3>
+            <h3 className="text-sm font-bold text-stone-900">Secure Sign In</h3>
           </div>
           <p className="text-xs leading-relaxed text-stone-500">
-            We verify email ownership so strangers can&apos;t guess a phone number and view your group&apos;s bills, UPI IDs, or receipt photos. Free forever — no password or SMS charges.
+            Verified accounts keep strangers out of your group&apos;s bills, UPI IDs &amp; receipt photos. Free forever.
           </p>
-          <form onSubmit={(e) => void handleMagicLink(e)} className="space-y-2.5">
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={busy || !email.trim()}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-              {otpSent ? 'Resend Sign-In Email' : 'Send Sign-In Link / Code'}
-            </button>
-          </form>
 
-          {otpSent && (
-            <form onSubmit={(e) => void handleVerifyOtp(e)} className="flex gap-2 border-t border-stone-100 pt-3">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleGoogleSignIn()}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 text-sm font-bold text-stone-900 transition hover:bg-stone-100 disabled:opacity-50"
+          >
+            <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z" />
+              <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z" />
+              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+            </svg>
+            Continue with Google (Best — No Email Limit)
+          </button>
+
+          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+            <span className="h-px flex-1 bg-stone-200" />
+            <span>or email</span>
+            <span className="h-px flex-1 bg-stone-200" />
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E6DFD5] bg-stone-100 p-1">
+            <button
+              type="button"
+              onClick={() => setAuthTab('password')}
+              className={`min-h-[34px] rounded-lg text-xs font-bold transition ${
+                authTab === 'password' ? 'bg-white text-teal-900 shadow-xs' : 'text-stone-600'
+              }`}
+            >
+              Password (0 emails)
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthTab('magic')}
+              className={`min-h-[34px] rounded-lg text-xs font-bold transition ${
+                authTab === 'magic' ? 'bg-white text-teal-900 shadow-xs' : 'text-stone-600'
+              }`}
+            >
+              Magic Link
+            </button>
+          </div>
+
+          {authTab === 'password' ? (
+            <form onSubmit={(e) => void handlePasswordSubmit(e)} className="space-y-2.5">
               <input
-                type="text"
-                inputMode="numeric"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 8))}
-                placeholder="6-digit code (optional)"
-                className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 font-mono text-sm font-bold tracking-widest text-stone-900 focus:border-teal-600 focus:outline-none"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password (min 6 chars)"
+                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
               />
               <button
                 type="submit"
-                disabled={busy || otpCode.trim().length < 6}
-                className="min-h-[40px] shrink-0 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white disabled:opacity-50"
+                disabled={busy || !email.trim() || password.length < 6}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
               >
-                Verify
+                {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                {isSignUp ? 'Create Account' : 'Sign In'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsSignUp((v) => !v)}
+                className="w-full py-1 text-xs font-semibold text-teal-700 hover:underline"
+              >
+                {isSignUp ? 'Already have an account? Sign in' : 'New here? Create an account'}
               </button>
             </form>
+          ) : (
+            <div className="space-y-2.5">
+              <form onSubmit={(e) => void handleMagicLink(e)} className="space-y-2.5">
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !email.trim()}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                  {otpSent ? 'Resend Sign-In Email' : 'Send Sign-In Link / Code'}
+                </button>
+              </form>
+
+              {otpSent && (
+                <form onSubmit={(e) => void handleVerifyOtp(e)} className="flex gap-2 border-t border-stone-100 pt-3">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 8))}
+                    placeholder="6-digit code (optional)"
+                    className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 font-mono text-sm font-bold tracking-widest text-stone-900 focus:border-teal-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || otpCode.trim().length < 6}
+                    className="min-h-[40px] shrink-0 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Verify
+                  </button>
+                </form>
+              )}
+            </div>
           )}
         </section>
       )}

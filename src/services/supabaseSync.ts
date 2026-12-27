@@ -191,6 +191,58 @@ export async function signInAnonymouslyForPhoneSync(): Promise<
   return { ok: true, user: data.user };
 }
 
+export async function signInWithGoogleOAuth(): Promise<{ ok: boolean; message: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, message: 'Supabase not configured.' };
+  const redirectTo = `${window.location.origin}${window.location.pathname}`;
+  const { error } = await client.auth.signInWithOAuth({
+    provider: 'google',
+    options: { redirectTo },
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: true, message: 'Redirecting to Google Sign-In…' };
+}
+
+export async function signInWithEmailPassword(
+  email: string,
+  password: string,
+): Promise<{ ok: boolean; user: User | null; message: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, user: null, message: 'Supabase not configured.' };
+  const { data, error } = await client.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  });
+  if (error) return { ok: false, user: null, message: error.message };
+  return { ok: true, user: data.user ?? null, message: 'Signed in!' };
+}
+
+export async function signUpWithEmailPassword(
+  email: string,
+  password: string,
+): Promise<{ ok: boolean; user: User | null; needsConfirm: boolean; message: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { ok: false, user: null, needsConfirm: false, message: 'Supabase not configured.' };
+  }
+  const redirectTo = `${window.location.origin}${window.location.pathname}`;
+  const { data, error } = await client.auth.signUp({
+    email: email.trim(),
+    password,
+    options: { emailRedirectTo: redirectTo },
+  });
+  if (error) return { ok: false, user: null, needsConfirm: false, message: error.message };
+  const needsConfirm = Boolean(data.user && !data.session);
+  return {
+    ok: true,
+    user: data.session ? data.user : null,
+    needsConfirm,
+    message: needsConfirm
+      ? 'Account created! Check your email once to confirm, then Password sign-in needs 0 emails forever.'
+      : 'Account created & signed in!',
+  };
+}
+
 export async function sendMagicLinkSignIn(email: string): Promise<{ ok: boolean; message: string }> {
   const client = getSupabaseClient();
   if (!client) return { ok: false, message: 'Connect a Supabase project first.' };
