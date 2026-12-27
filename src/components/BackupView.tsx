@@ -4,17 +4,23 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Monitor,
+  Moon,
   RotateCcw,
   Smartphone,
   Sparkles,
+  Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { exportBackupJson, parseAndValidateBackupJson } from '../domain/storage';
 import type { PlateSplitState } from '../domain/types';
+import type { ThemeMode } from '../hooks/useTheme';
 
 interface BackupViewProps {
   state: PlateSplitState;
+  themeMode: ThemeMode;
+  onChangeThemeMode: (mode: ThemeMode) => void;
   canInstallPwa: boolean;
   onInstallPwa: () => void;
   onImportState: (next: PlateSplitState) => void;
@@ -26,6 +32,8 @@ interface BackupViewProps {
 
 export function BackupView({
   state,
+  themeMode,
+  onChangeThemeMode,
   canInstallPwa,
   onInstallPwa,
   onImportState,
@@ -95,6 +103,38 @@ export function BackupView({
 
   return (
     <div className="space-y-4 pb-6">
+      {/* Appearance / Theme picker */}
+      <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+        <h2 className="text-sm font-bold text-stone-900">Appearance</h2>
+        <p className="mt-0.5 text-xs text-stone-500">
+          Follow your device setting or pick Light / Dark mode.
+        </p>
+        <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl border border-[#E6DFD5] bg-stone-100 p-1">
+          {(
+            [
+              { id: 'system', label: 'System', Icon: Monitor },
+              { id: 'light', label: 'Light', Icon: Sun },
+              { id: 'dark', label: 'Dark', Icon: Moon },
+            ] as Array<{ id: ThemeMode; label: string; Icon: typeof Sun }>
+          ).map(({ id, label, Icon }) => {
+            const active = themeMode === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onChangeThemeMode(id)}
+                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition ${
+                  active ? 'bg-white text-teal-800 shadow-xs' : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Local storage status */}
       <div className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
         <div className="flex items-center gap-3">

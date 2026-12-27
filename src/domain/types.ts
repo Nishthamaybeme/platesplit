@@ -37,6 +37,12 @@ export interface Discount {
 
 export interface FoodBillCharges {
   taxPaise: number;
+  /**
+   * When set (default 5 on new outings), GST/tax is computed automatically as
+   * Math.round(eligibleFoodSubtotalPaise * autoTaxPercent / 100) and updates live as items change.
+   * Set to null when entering a fixed manual ₹ tax amount or importing an exact bill tax.
+   */
+  autoTaxPercent?: number | null;
   deliveryFeePaise: number;
   serviceFeePaise: number;
   packagingFeePaise: number;
@@ -183,6 +189,7 @@ export interface OutingCalculation {
 
   eligibleFoodSubtotalPaise: number;
   taxPaise: number;
+  autoTaxPercent: number | null;
   deliveryFeePaise: number;
   serviceFeePaise: number;
   packagingFeePaise: number;

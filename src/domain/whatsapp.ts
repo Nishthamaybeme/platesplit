@@ -44,7 +44,9 @@ export function formatOutingWhatsAppSummary(
     lines.push(`Bill discount: -${formatINR(calc.wholeBillDiscountPaise)}`);
   }
   if (calc.taxPaise > 0) {
-    lines.push(`GST / Tax: +${formatINR(calc.taxPaise)}`);
+    lines.push(
+      `GST / Tax${calc.autoTaxPercent !== null ? ` (${calc.autoTaxPercent}%)` : ''}: +${formatINR(calc.taxPaise)}`,
+    );
   }
   if (calc.totalFeesPaise > 0) {
     lines.push(`Fees (del/srv/pkg): +${formatINR(calc.totalFeesPaise)}`);

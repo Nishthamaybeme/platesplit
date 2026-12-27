@@ -21,7 +21,7 @@ import {
   type ParsedDiscount,
   type ParsedReceipt,
 } from '../../domain/receiptParser';
-import type { AllocationMode, Discount, DiscountScope, FoodItem } from '../../domain/types';
+import type { AllocationMode, Discount, DiscountScope, FoodItem, Friend } from '../../domain/types';
 import { scanReceiptImage, type OcrProgress } from '../../services/billOcr';
 import {
   getSavedGeminiApiKey,
@@ -29,6 +29,7 @@ import {
   scanReceiptWithGemini,
 } from '../../services/geminiBillScanner';
 import { AmountInput } from '../AmountInput';
+import { CustomAttendeesModal } from '../CustomAttendeesModal';
 import { DietDot } from '../DietBadge';
 import { ModalSheet } from '../ModalSheet';
 
@@ -51,6 +52,8 @@ interface BillImportSheetProps {
   open: boolean;
   onClose: () => void;
   existingItemCount: number;
+  attendeeIds: string[];
+  friends: Friend[];
   onApplyImport: (payload: BillImportPayload) => void;
 }
 
@@ -70,8 +73,12 @@ export function BillImportSheet({
   open,
   onClose,
   existingItemCount,
+  attendeeIds,
+  friends,
   onApplyImport,
 }: BillImportSheetProps) {
+  const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
+  const [customPickerItemId, setCustomPickerItemId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<ImportMode>('upload');
 
@@ -243,8 +250,13 @@ export function BillImportSheet({
       name: it.name.trim() || 'Item',
       qty: Math.max(0.1, it.qty),
       unitPricePaise: it.unitPricePaise,
-      allocation: it.allocation === 'custom' ? 'all' : it.allocation,
-      customAttendeeIds: [],
+      allocation: it.allocation,
+      customAttendeeIds:
+        it.allocation === 'custom'
+          ? (it.customAttendeeIds && it.customAttendeeIds.length > 0
+              ? it.customAttendeeIds
+              : [...attendeeIds])
+          : [],
     }));
 
     const charges: BillImportPayload['charges'] = {};
@@ -315,6 +327,7 @@ export function BillImportSheet({
   const totalQuickPaise = quickVegPaise + quickNonVegPaise + quickAllPaise;
 
   return (
+    <>
     <ModalSheet
       open={open}
       onClose={resetAndClose}
@@ -774,30 +787,52 @@ export function BillImportSheet({
                       </span>
                     </div>
 
-                    {/* One-tap diet tag toggle */}
-                    <div className="mt-2 flex gap-1.5 pl-6">
-                      {(['veg', 'non-veg', 'all'] as AllocationMode[]).map((tag) => {
+                    {/* One-tap diet tag toggle (Veg / Non-Veg / All / Custom popup) */}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-6">
+                      {(['veg', 'non-veg', 'all', 'custom'] as AllocationMode[]).map((tag) => {
                         const selected = item.allocation === tag;
+                        const customCount = item.customAttendeeIds?.length ?? 0;
                         return (
                           <button
                             key={tag}
                             type="button"
-                            onClick={() => updateItem(item.id, { allocation: tag })}
+                            onClick={() => {
+                              if (tag === 'custom') {
+                                setCustomPickerItemId(item.id);
+                              } else {
+                                updateItem(item.id, { allocation: tag });
+                              }
+                            }}
                             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
                               selected
                                 ? tag === 'veg'
                                   ? 'border-green-600 bg-green-50 text-green-900'
                                   : tag === 'non-veg'
                                     ? 'border-red-600 bg-red-50 text-red-900'
-                                    : 'border-sky-600 bg-sky-50 text-sky-900'
+                                    : tag === 'custom'
+                                      ? 'border-violet-600 bg-violet-50 text-violet-900'
+                                      : 'border-sky-600 bg-sky-50 text-sky-900'
                                 : 'border-stone-200 bg-white text-stone-500'
                             }`}
                           >
                             {(tag === 'veg' || tag === 'non-veg') && <DietDot tag={tag} size="xs" />}
-                            {tag === 'veg' ? 'Veg' : tag === 'non-veg' ? 'Non-Veg' : 'All'}
+                            {tag === 'veg'
+                              ? 'Veg'
+                              : tag === 'non-veg'
+                                ? 'Non-Veg'
+                                : tag === 'custom'
+                                  ? customCount > 0 && selected
+                                    ? `Custom · ${customCount}`
+                                    : 'Custom'
+                                  : 'All'}
                           </button>
                         );
                       })}
+                      {item.allocation === 'custom' && (item.customAttendeeIds?.length ?? 0) > 0 && (
+                        <span className="truncate text-[10px] font-medium text-violet-800">
+                          {item.customAttendeeIds!.map((id) => friendsById.get(id)?.name ?? '?').join(', ')}
+                        </span>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -958,5 +993,26 @@ export function BillImportSheet({
         </div>
       )}
     </ModalSheet>
+
+    <CustomAttendeesModal
+      open={customPickerItemId !== null}
+      itemName={items.find((it) => it.id === customPickerItemId)?.name ?? ''}
+      attendeeIds={attendeeIds}
+      friendsById={friendsById}
+      initialSelectedIds={
+        items.find((it) => it.id === customPickerItemId)?.customAttendeeIds ?? attendeeIds
+      }
+      onClose={() => setCustomPickerItemId(null)}
+      onConfirm={(selectedIds) => {
+        if (customPickerItemId) {
+          updateItem(customPickerItemId, {
+            allocation: 'custom',
+            customAttendeeIds: selectedIds,
+          });
+        }
+        setCustomPickerItemId(null);
+      }}
+    />
+    </>
   );
 }

@@ -93,6 +93,7 @@ export function OutingsListView({
       foodItems: [],
       charges: {
         taxPaise: 0,
+        autoTaxPercent: 5,
         deliveryFeePaise: 0,
         serviceFeePaise: 0,
         packagingFeePaise: 0,

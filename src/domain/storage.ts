@@ -220,6 +220,14 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
         ? Math.round(overrideRaw)
         : null;
 
+    const autoTaxRaw = rawCharges.autoTaxPercent;
+    const autoTaxPercent =
+      typeof autoTaxRaw === 'number' && Number.isFinite(autoTaxRaw) && autoTaxRaw >= 0 && autoTaxRaw <= 100
+        ? autoTaxRaw
+        : autoTaxRaw === null
+          ? null
+          : undefined;
+
     const dietaryOverrides = sanitizeRecord<DietaryTag>(
       rawOuting.dietaryOverrides,
       (v): v is DietaryTag => VALID_DIET.has(v as DietaryTag),
@@ -241,6 +249,7 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
       foodItems,
       charges: {
         taxPaise: asNonNegativeInt(rawCharges.taxPaise, 0),
+        ...(autoTaxPercent !== undefined ? { autoTaxPercent } : {}),
         deliveryFeePaise: asNonNegativeInt(rawCharges.deliveryFeePaise, 0),
         serviceFeePaise: asNonNegativeInt(rawCharges.serviceFeePaise, 0),
         packagingFeePaise: asNonNegativeInt(rawCharges.packagingFeePaise, 0),

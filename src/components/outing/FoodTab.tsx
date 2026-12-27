@@ -23,6 +23,7 @@ import type {
   OutingCalculation,
 } from '../../domain/types';
 import { AmountInput } from '../AmountInput';
+import { CustomAttendeesModal } from '../CustomAttendeesModal';
 import { AllocationBadge, DietDot, DiscountScopeBadge } from '../DietBadge';
 import { ModalSheet } from '../ModalSheet';
 import { BillImportSheet, type BillImportPayload } from './BillImportSheet';
@@ -67,6 +68,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
   // Discount modal state
   const [discModalOpen, setDiscModalOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [customPickerOpen, setCustomPickerOpen] = useState(false);
   const [discLabel, setDiscLabel] = useState('');
   const [discAmountPaise, setDiscAmountPaise] = useState(0);
   const [discScope, setDiscScope] = useState<DiscountScope>('all');
@@ -200,11 +202,10 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
 
   const applyGstPercent = (pct: number) => {
     const base = calc.eligibleFoodSubtotalPaise;
-    if (base <= 0) return;
     const taxPaise = Math.round((base * pct) / 100);
     onUpdateOuting((prev) => ({
       ...prev,
-      charges: { ...prev.charges, taxPaise },
+      charges: { ...prev.charges, autoTaxPercent: pct, taxPaise },
     }));
   };
 
@@ -217,7 +218,7 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
       const nextCharges = c
         ? {
             ...prev.charges,
-            ...(c.taxPaise !== undefined ? { taxPaise: c.taxPaise } : {}),
+            ...(c.taxPaise !== undefined ? { taxPaise: c.taxPaise, autoTaxPercent: null } : {}),
             ...(c.deliveryFeePaise !== undefined ? { deliveryFeePaise: c.deliveryFeePaise } : {}),
             ...(c.serviceFeePaise !== undefined ? { serviceFeePaise: c.serviceFeePaise } : {}),
             ...(c.packagingFeePaise !== undefined ? { packagingFeePaise: c.packagingFeePaise } : {}),
@@ -518,29 +519,44 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
 
         {/* Tax / GST */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <label htmlFor="charge-tax" className="text-xs font-bold text-stone-700">
-              GST / Tax
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="charge-tax" className="flex items-center gap-1.5 text-xs font-bold text-stone-700">
+              <span>GST / Tax</span>
+              {calc.autoTaxPercent !== null && (
+                <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
+                  Auto {calc.autoTaxPercent}%
+                </span>
+              )}
             </label>
-            <div className="flex gap-1.5">
-              {[5, 12, 18].map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  onClick={() => applyGstPercent(pct)}
-                  className="rounded-lg bg-stone-100 px-2 py-0.5 text-[11px] font-bold text-stone-600 transition hover:bg-teal-100 hover:text-teal-900"
-                >
-                  {pct}%
-                </button>
-              ))}
+            <div className="flex gap-1">
+              {[0, 5, 12, 18].map((pct) => {
+                const isActive = calc.autoTaxPercent === pct;
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => applyGstPercent(pct)}
+                    className={`rounded-lg px-2 py-0.5 text-[11px] font-bold transition ${
+                      isActive
+                        ? 'bg-teal-700 text-white'
+                        : 'bg-stone-100 text-stone-600 hover:bg-teal-100 hover:text-teal-900'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                );
+              })}
             </div>
           </div>
           <AmountInput
             id="charge-tax"
             ariaLabel="GST or Tax amount"
-            valuePaise={outing.charges.taxPaise}
+            valuePaise={calc.taxPaise}
             onChangePaise={(paise) =>
-              onUpdateOuting((prev) => ({ ...prev, charges: { ...prev.charges, taxPaise: paise } }))
+              onUpdateOuting((prev) => ({
+                ...prev,
+                charges: { ...prev.charges, autoTaxPercent: null, taxPaise: paise },
+              }))
             }
           />
         </div>
@@ -800,7 +816,14 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
                   <button
                     key={mode.id}
                     type="button"
-                    onClick={() => setItemAllocation(mode.id)}
+                    onClick={() => {
+                      if (mode.id === 'custom') {
+                        setItemAllocation('custom');
+                        setCustomPickerOpen(true);
+                      } else {
+                        setItemAllocation(mode.id);
+                      }
+                    }}
                     className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition ${
                       selected
                         ? mode.id === 'veg'
@@ -826,38 +849,24 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
           </div>
 
           {itemAllocation === 'custom' && (
-            <div className="space-y-1.5 rounded-xl border border-violet-200 bg-violet-50/50 p-3">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-violet-800">
-                Select Attendees Who Had This
-              </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {outing.attendeeIds.map((id) => {
-                  const friend = friendsById.get(id);
-                  const checked = itemCustomIds.includes(id);
-                  return (
-                    <label
-                      key={id}
-                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-semibold ${
-                        checked
-                          ? 'border-violet-500 bg-white text-violet-950'
-                          : 'border-violet-200/70 bg-white/60 text-stone-600'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setItemCustomIds((prev) =>
-                            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-                          )
-                        }
-                        className="h-3.5 w-3.5 accent-violet-700"
-                      />
-                      <span className="truncate">{friend?.name ?? 'Unknown'}</span>
-                    </label>
-                  );
-                })}
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/50 px-3 py-2.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-violet-800">
+                  Selected ({itemCustomIds.length})
+                </p>
+                <p className="truncate text-xs font-semibold text-violet-950">
+                  {itemCustomIds.length > 0
+                    ? itemCustomIds.map((id) => friendsById.get(id)?.name ?? '?').join(', ')
+                    : 'No one selected yet'}
+                </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setCustomPickerOpen(true)}
+                className="shrink-0 rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-800"
+              >
+                Choose
+              </button>
             </div>
           )}
 
@@ -950,7 +959,24 @@ export function FoodTab({ outing, friends, calc, onUpdateOuting, onNotify }: Foo
         open={importOpen}
         onClose={() => setImportOpen(false)}
         existingItemCount={outing.foodItems.length}
+        attendeeIds={outing.attendeeIds}
+        friends={friends}
         onApplyImport={handleBillImport}
+      />
+
+      <CustomAttendeesModal
+        open={customPickerOpen}
+        itemName={itemName}
+        attendeeIds={outing.attendeeIds}
+        friendsById={friendsById}
+        initialSelectedIds={itemCustomIds}
+        onClose={() => setCustomPickerOpen(false)}
+        onConfirm={(selectedIds) => {
+          setItemCustomIds(selectedIds);
+          setItemAllocation('custom');
+          setCustomPickerOpen(false);
+          if (itemError) setItemError('');
+        }}
       />
     </div>
   );

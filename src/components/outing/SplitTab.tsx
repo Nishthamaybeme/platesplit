@@ -109,7 +109,10 @@ export function SplitTab({
             bold
           />
           {calc.taxPaise > 0 && (
-            <Row label="GST / Tax" value={`+${formatINR(calc.taxPaise, { showPaise: 'always' })}`} />
+            <Row
+              label={calc.autoTaxPercent !== null ? `GST / Tax (${calc.autoTaxPercent}%)` : 'GST / Tax'}
+              value={`+${formatINR(calc.taxPaise, { showPaise: 'always' })}`}
+            />
           )}
           {calc.totalFeesPaise > 0 && (
             <Row

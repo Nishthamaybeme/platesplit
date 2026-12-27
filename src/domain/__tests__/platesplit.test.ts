@@ -619,4 +619,44 @@ describe('cumulative balances, Mark Paid toggle, netting, WhatsApp & backup JSON
     expect(parseAndValidateBackupJson('{not json').ok).toBe(false);
     expect(parseAndValidateBackupJson('{"friends":[]}').ok).toBe(false);
   });
+
+  it('computes dynamic autoTaxPercent (default 5%) live and preserves manual taxPaise when null', () => {
+    const outing: Outing = {
+      id: 'o_auto_tax',
+      title: 'Auto 5% GST',
+      date: '2026-12-27',
+      payerId: 'a',
+      attendeeIds: ['a', 'p'],
+      foodItems: [
+        { id: 'i1', name: 'Paneer', qty: 1, unitPricePaise: 40000, allocation: 'veg', customAttendeeIds: [] },
+        { id: 'i2', name: 'Chicken', qty: 1, unitPricePaise: 60000, allocation: 'non-veg', customAttendeeIds: [] },
+      ],
+      charges: {
+        taxPaise: 0,
+        autoTaxPercent: 5,
+        deliveryFeePaise: 0,
+        serviceFeePaise: 0,
+        packagingFeePaise: 0,
+        discounts: [{ id: 'd1', label: 'Veg 100', amountPaise: 10000, scope: 'veg' }],
+      },
+      cabExpenses: [],
+      paidTransferKeys: {},
+    };
+
+    // Eligible = 300 + 600 = 900 -> 5% auto GST = ₹45.00
+    const calc = calculateOuting(outing, friendsById);
+    expect(calc.autoTaxPercent).toBe(5);
+    expect(calc.taxPaise).toBe(4500);
+    expect(calc.finalFoodPayablePaise).toBe(94500);
+    expect(memberOf(calc, 'p').foodFinalPaise).toBe(31500); // 300 * 1.05
+    expect(memberOf(calc, 'a').foodFinalPaise).toBe(63000); // 600 * 1.05
+
+    // Manual override (autoTaxPercent: null) uses exact taxPaise
+    const manualCalc = calculateOuting(
+      { ...outing, charges: { ...outing.charges, autoTaxPercent: null, taxPaise: 8820 } },
+      friendsById,
+    );
+    expect(manualCalc.autoTaxPercent).toBeNull();
+    expect(manualCalc.taxPaise).toBe(8820);
+  });
 });

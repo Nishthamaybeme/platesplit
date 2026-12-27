@@ -259,7 +259,15 @@ export function calculateOuting(
     eligibleFoodSubtotalPaise += eligible;
   }
 
-  const taxPaise = sanitizeNonNegativeInt(outing.charges.taxPaise);
+  const autoTaxRaw = outing.charges.autoTaxPercent;
+  const autoTaxPercent =
+    autoTaxRaw !== null && autoTaxRaw !== undefined && Number.isFinite(autoTaxRaw) && autoTaxRaw >= 0
+      ? autoTaxRaw
+      : null;
+  const taxPaise =
+    autoTaxPercent !== null
+      ? Math.round((eligibleFoodSubtotalPaise * autoTaxPercent) / 100)
+      : sanitizeNonNegativeInt(outing.charges.taxPaise);
   const deliveryFeePaise = sanitizeNonNegativeInt(outing.charges.deliveryFeePaise);
   const serviceFeePaise = sanitizeNonNegativeInt(outing.charges.serviceFeePaise);
   const packagingFeePaise = sanitizeNonNegativeInt(outing.charges.packagingFeePaise);
@@ -477,6 +485,7 @@ export function calculateOuting(
     totalAppliedDiscountPaise,
     eligibleFoodSubtotalPaise,
     taxPaise,
+    autoTaxPercent,
     deliveryFeePaise,
     serviceFeePaise,
     packagingFeePaise,

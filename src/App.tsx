@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Monitor, Moon, Sun } from 'lucide-react';
 import { calculateCumulativeBalances } from './domain/balances';
 import { createEmptyState, createSampleState } from './domain/sampleData';
 import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
 import type { Friend, Outing, PlateSplitState } from './domain/types';
+import { useTheme } from './hooks/useTheme';
 import { BackupView } from './components/BackupView';
 import { BalancesView } from './components/BalancesView';
 import { BottomNav, type AppTab } from './components/BottomNav';
@@ -45,6 +46,7 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const theme = useTheme();
 
   useEffect(() => {
     saveStateToStorage(state);
@@ -249,6 +251,22 @@ export function App() {
               </p>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={theme.cycleMode}
+            aria-label={`Theme: ${theme.mode}. Tap to switch`}
+            title={`Theme: ${theme.mode === 'system' ? 'Auto (System)' : theme.mode === 'dark' ? 'Dark' : 'Light'}`}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E6DFD5] bg-white text-stone-600 transition hover:bg-stone-50 hover:text-stone-900"
+          >
+            {theme.mode === 'system' ? (
+              <Monitor className="h-4 w-4" />
+            ) : theme.mode === 'dark' ? (
+              <Moon className="h-4 w-4" />
+            ) : (
+              <Sun className="h-4 w-4" />
+            )}
+          </button>
         </header>
 
         {/* Scrollable main content */}
@@ -308,6 +326,8 @@ export function App() {
           {activeTab === 'backup' && (
             <BackupView
               state={state}
+              themeMode={theme.mode}
+              onChangeThemeMode={theme.setMode}
               canInstallPwa={Boolean(installPrompt)}
               onInstallPwa={handleInstallPwa}
               onImportState={(next) => {

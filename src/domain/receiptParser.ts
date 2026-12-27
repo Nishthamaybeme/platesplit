@@ -8,6 +8,7 @@ export interface ParsedBillItem {
   qty: number;
   unitPricePaise: number;
   allocation: AllocationMode;
+  customAttendeeIds?: string[];
   included: boolean;
   /** Optional left-column serial number from the printed receipt (e.g. 1..7). */
   serial?: number;
