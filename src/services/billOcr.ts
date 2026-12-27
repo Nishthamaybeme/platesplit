@@ -31,13 +31,9 @@ function detectPaperBounds(canvas: HTMLCanvasElement): CropBox {
   pCtx.drawImage(canvas, 0, 0, sw, sh);
   const { data } = pCtx.getImageData(0, 0, sw, sh);
 
-  // Measure luminance distribution so adaptive paper threshold works on dim OR bright rooms
   const lums: number[] = [];
   for (let i = 0; i < data.length; i += 16) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    lums.push(0.299 * r + 0.587 * g + 0.114 * b);
+    lums.push(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
   }
   lums.sort((a, b) => a - b);
   const p80 = lums[Math.min(lums.length - 1, Math.floor(lums.length * 0.8))] ?? 200;
@@ -54,7 +50,6 @@ function detectPaperBounds(canvas: HTMLCanvasElement): CropBox {
       const b = data[idx + 2];
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       const sat = Math.max(r, g, b) - Math.min(r, g, b);
-      // Thermal receipt paper is bright AND low-saturation (rejects warm skin tones / food / wood)
       if (lum >= paperLumThreshold && sat <= 42) {
         colPaper[x] += 1;
         rowPaper[y] += 1;
@@ -62,7 +57,6 @@ function detectPaperBounds(canvas: HTMLCanvasElement): CropBox {
     }
   }
 
-  // Keep contiguous region spanning at least 22% of opposite dimension
   const minColHits = Math.max(6, Math.round(sh * 0.24));
   const minRowHits = Math.max(6, Math.round(sw * 0.20));
 
@@ -78,50 +72,121 @@ function detectPaperBounds(canvas: HTMLCanvasElement): CropBox {
 
   const cropW = x1 - x0 + 1;
   const cropH = y1 - y0 + 1;
-  // Sanity check: only crop when detected paper is meaningful (25%..98% of frame)
   if (cropW < sw * 0.25 || cropH < sh * 0.35 || (cropW >= sw * 0.96 && cropH >= sh * 0.96)) {
     return { x: 0, y: 0, w: fullW, h: fullH };
   }
 
-  // Slight inset/outset pad in original coordinates
   const padX = Math.round(fullW * 0.012);
   const padY = Math.round(fullH * 0.01);
   const ox = Math.max(0, Math.floor(x0 / sampleScale) - padX);
   const oy = Math.max(0, Math.floor(y0 / sampleScale) - padY);
   const ow = Math.min(fullW - ox, Math.ceil(cropW / sampleScale) + padX * 2);
   const oh = Math.min(fullH - oy, Math.ceil(cropH / sampleScale) + padY * 2);
-
   return { x: ox, y: oy, w: ow, h: oh };
 }
 
 /**
- * Crops away background clutter around the white thermal receipt, upscales to crisp
- * OCR resolution (~1600px wide), and applies smooth local background normalization
- * so thin dot-matrix thermal fonts stay intact and readable.
+ * Estimates small receipt skew angle (-6°..+6°) using horizontal dark-ink projection variance.
+ * Even a 2°–4° tilt dramatically reduces Tesseract line-alignment accuracy on 4-column receipts.
  */
-async function preprocessReceiptImage(file: File): Promise<Blob | File> {
+function estimateDeskewAngle(canvas: HTMLCanvasElement): number {
+  const sw = 240;
+  const scale = Math.min(1, sw / canvas.width);
+  const w = Math.max(16, Math.round(canvas.width * scale));
+  const h = Math.max(16, Math.round(canvas.height * scale));
+
+  const probe = document.createElement('canvas');
+  probe.width = w;
+  probe.height = h;
+  const ctx = probe.getContext('2d');
+  if (!ctx) return 0;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(canvas, 0, 0, w, h);
+
+  const { data } = ctx.getImageData(0, 0, w, h);
+  const inkPoints: Array<[number, number]> = [];
+  const cx = w / 2;
+  const cy = h / 2;
+  // Subsample dark text pixels
+  for (let y = 4; y < h - 4; y += 2) {
+    for (let x = 4; x < w - 4; x += 2) {
+      const idx = (y * w + x) * 4;
+      if (data[idx] < 160) {
+        inkPoints.push([x - cx, y - cy]);
+      }
+    }
+  }
+  if (inkPoints.length < 80) return 0;
+
+  let bestAngle = 0;
+  let bestScore = -1;
+  const bins = new Int32Array(h + 16);
+
+  for (let deg = -6; deg <= 6; deg += 0.5) {
+    const rad = (deg * Math.PI) / 180;
+    const sinA = Math.sin(rad);
+    const cosA = Math.cos(rad);
+    bins.fill(0);
+
+    for (let i = 0; i < inkPoints.length; i += 1) {
+      const [dx, dy] = inkPoints[i];
+      const ry = Math.round(dx * sinA + dy * cosA + cy) + 8;
+      if (ry >= 0 && ry < bins.length) bins[ry] += 1;
+    }
+
+    // Sum of squared row densities peaks sharply when text baselines are perfectly horizontal
+    let score = 0;
+    for (let i = 0; i < bins.length; i += 1) {
+      score += bins[i] * bins[i];
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestAngle = deg;
+    }
+  }
+
+  return Math.abs(bestAngle) >= 0.5 ? bestAngle : 0;
+}
+
+/**
+ * Loads image with EXIF orientation, applies user rotation, crops around the white paper,
+ * normalizes illumination smoothly, and straightens subtle tilt (-6°..+6°).
+ */
+async function preprocessReceiptImage(file: File, rotationDeg = 0): Promise<Blob | File> {
   if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
     return file;
   }
 
   try {
-    const bitmap = await createImageBitmap(file);
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    } catch {
+      bitmap = await createImageBitmap(file);
+    }
+
+    const normalizedRot = ((rotationDeg % 360) + 360) % 360;
+    const swap = normalizedRot === 90 || normalizedRot === 270;
     const fullCanvas = document.createElement('canvas');
-    fullCanvas.width = bitmap.width;
-    fullCanvas.height = bitmap.height;
+    fullCanvas.width = swap ? bitmap.height : bitmap.width;
+    fullCanvas.height = swap ? bitmap.width : bitmap.height;
     const fCtx = fullCanvas.getContext('2d');
     if (!fCtx) {
       bitmap.close();
       return file;
     }
-    fCtx.drawImage(bitmap, 0, 0);
+    fCtx.fillStyle = '#ffffff';
+    fCtx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
+    fCtx.translate(fullCanvas.width / 2, fullCanvas.height / 2);
+    fCtx.rotate((normalizedRot * Math.PI) / 180);
+    fCtx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
     bitmap.close();
 
     const crop = detectPaperBounds(fullCanvas);
 
-    // Target crisp ~1400-1800px width for cropped paper so small dot-matrix letters shine
     const maxDim = 2400;
-    const idealWidth = 1500;
+    const idealWidth = 1550;
     let scale = 1;
     if (crop.w < idealWidth) {
       scale = Math.min(2.4, idealWidth / crop.w);
@@ -130,7 +195,7 @@ async function preprocessReceiptImage(file: File): Promise<Blob | File> {
       scale = maxDim / Math.max(crop.w, crop.h);
     }
 
-    const pad = 28;
+    const pad = 32;
     const width = Math.max(1, Math.round(crop.w * scale));
     const height = Math.max(1, Math.round(crop.h * scale));
     const canvas = document.createElement('canvas');
@@ -157,7 +222,6 @@ async function preprocessReceiptImage(file: File): Promise<Blob | File> {
       gray[i] = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
     }
 
-    // Integral image for fast smooth illumination normalization
     const stride = cw + 1;
     const integral = new Float64Array(stride * (ch + 1));
     for (let y = 0; y < ch; y += 1) {
@@ -186,8 +250,6 @@ async function preprocessReceiptImage(file: File): Promise<Blob | File> {
           integral[y0 * stride + x0];
         const localMean = sum / area;
         const val = gray[y * cw + x];
-
-        // Smooth normalization (preserves thin dot-matrix strokes instead of crushing them!)
         const norm = localMean > 15 ? (val / localMean) * 244 : val;
         const out =
           norm >= 224
@@ -206,8 +268,26 @@ async function preprocessReceiptImage(file: File): Promise<Blob | File> {
 
     ctx.putImageData(imageData, 0, 0);
 
+    // Deskew subtle tilt (-6°..+6°) on the cleaned receipt
+    const skewDeg = estimateDeskewAngle(canvas);
+    let finalCanvas = canvas;
+    if (skewDeg !== 0) {
+      const deskewed = document.createElement('canvas');
+      deskewed.width = cw;
+      deskewed.height = ch;
+      const dCtx = deskewed.getContext('2d');
+      if (dCtx) {
+        dCtx.fillStyle = '#ffffff';
+        dCtx.fillRect(0, 0, cw, ch);
+        dCtx.translate(cw / 2, ch / 2);
+        dCtx.rotate((skewDeg * Math.PI) / 180);
+        dCtx.drawImage(canvas, -cw / 2, -ch / 2);
+        finalCanvas = deskewed;
+      }
+    }
+
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/png'),
+      finalCanvas.toBlob((b) => resolve(b), 'image/png'),
     );
     return blob ?? file;
   } catch {
@@ -241,18 +321,19 @@ export function scoreParsedReceipt(parsed: ParsedReceipt): number {
 }
 
 /**
- * Dual-pass on-device OCR using lazily imported tesseract.js:
- *  1) Automatically crops around the white paper receipt (removes hands/table clutter)
- *  2) Smoothly normalizes uneven thermal-paper illumination
- *  3) Runs PSM.SINGLE_BLOCK (6) and, if not already an exact subtotal+qty match,
- *     also runs PSM.SINGLE_COLUMN (4), keeping whichever parse scores higher!
+ * Multi-pass on-device OCR using lazily imported tesseract.js:
+ *  - EXIF-safe load + optional user rotation + white-paper crop
+ *  - Smooth local illumination normalization + automatic deskew (-6°..+6°)
+ *  - Runs PSM.SINGLE_BLOCK (6), then PSM.SINGLE_COLUMN (4), and PSM.AUTO (3) fallback if low score,
+ *    automatically keeping the highest-scoring parse!
  */
 export async function scanReceiptImage(
   file: File,
   onProgress?: (update: OcrProgress) => void,
+  rotationDeg = 0,
 ): Promise<string> {
-  onProgress?.({ stage: 'Cropping receipt & enhancing contrast…', progress: 5 });
-  const prepared = await preprocessReceiptImage(file);
+  onProgress?.({ stage: 'Cropping, straightening & enhancing bill…', progress: 5 });
+  const prepared = await preprocessReceiptImage(file, rotationDeg);
 
   onProgress?.({ stage: 'Loading on-device OCR engine…', progress: 15 });
   const { createWorker, PSM } = await import('tesseract.js');
@@ -268,55 +349,69 @@ export async function scanReceiptImage(
       ) {
         onProgress({
           stage: 'Loading OCR language pack (first time only)…',
-          progress: 15 + Math.round(pct * 20),
+          progress: 15 + Math.round(pct * 18),
         });
       } else if (message.status === 'recognizing text') {
-        const base = activePass === 1 ? 35 : 70;
+        const base = activePass === 1 ? 33 : activePass === 2 ? 58 : 80;
+        const span = activePass === 1 ? 24 : activePass === 2 ? 21 : 18;
         onProgress({
-          stage:
-            activePass === 1
-              ? 'Reading receipt layout (pass 1/2)…'
-              : 'Double-checking with alternate layout (pass 2/2)…',
-          progress: base + Math.round(pct * 28),
+          stage: `Reading receipt (pass ${activePass}/3)…`,
+          progress: base + Math.round(pct * span),
         });
       }
     },
   });
 
   try {
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-      preserve_interword_spaces: '1',
-    });
-    const pass1 = await worker.recognize(prepared);
-    const text1 = pass1.data.text ?? '';
-    const parsed1 = parseReceiptText(text1);
-    const score1 = scoreParsedReceipt(parsed1);
+    const runPass = async (psm: typeof PSM[keyof typeof PSM]) => {
+      await worker.setParameters({
+        tessedit_pageseg_mode: psm,
+        preserve_interword_spaces: '1',
+      });
+      const res = await worker.recognize(prepared);
+      const text = res.data.text ?? '';
+      return { text, parsed: parseReceiptText(text) };
+    };
 
-    const exactHit =
-      parsed1.items.length >= 2 &&
-      parsed1.missingSerials.length === 0 &&
-      parsed1.detectedSubtotalPaise !== null &&
-      parsed1.itemsSumPaise === parsed1.detectedSubtotalPaise &&
-      (parsed1.detectedQtyTotal === null || parsed1.itemsQtySum === parsed1.detectedQtyTotal);
+    const p1 = await runPass(PSM.SINGLE_BLOCK);
+    let bestText = p1.text;
+    let bestScore = scoreParsedReceipt(p1.parsed);
 
-    if (exactHit) {
+    const isExactMatch = (parsed: ParsedReceipt) =>
+      parsed.items.length >= 2 &&
+      parsed.missingSerials.length === 0 &&
+      parsed.detectedSubtotalPaise !== null &&
+      parsed.itemsSumPaise === parsed.detectedSubtotalPaise &&
+      (parsed.detectedQtyTotal === null || parsed.itemsQtySum === parsed.detectedQtyTotal);
+
+    if (isExactMatch(p1.parsed)) {
       onProgress?.({ stage: 'Exact match found!', progress: 100 });
-      return text1;
+      return bestText;
     }
 
     activePass = 2;
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
-      preserve_interword_spaces: '1',
-    });
-    const pass2 = await worker.recognize(prepared);
-    const text2 = pass2.data.text ?? '';
-    const parsed2 = parseReceiptText(text2);
-    const score2 = scoreParsedReceipt(parsed2);
+    const p2 = await runPass(PSM.SINGLE_COLUMN);
+    const score2 = scoreParsedReceipt(p2.parsed);
+    if (score2 > bestScore) {
+      bestScore = score2;
+      bestText = p2.text;
+    }
+    if (isExactMatch(p2.parsed)) {
+      onProgress?.({ stage: 'Exact match found!', progress: 100 });
+      return bestText;
+    }
+
+    // Only run pass 3 (PSM.AUTO) if neither pass achieved a strong match
+    if (bestScore < 140) {
+      activePass = 3;
+      const p3 = await runPass(PSM.AUTO);
+      if (scoreParsedReceipt(p3.parsed) > bestScore) {
+        bestText = p3.text;
+      }
+    }
 
     onProgress?.({ stage: 'Selecting best scan…', progress: 100 });
-    return score2 > score1 ? text2 : text1;
+    return bestText;
   } finally {
     await worker.terminate();
   }

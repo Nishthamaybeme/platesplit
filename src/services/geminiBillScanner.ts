@@ -4,7 +4,38 @@ import { classifyDishDiet, type ParsedReceipt } from '../domain/receiptParser';
 import type { AllocationMode, DiscountScope } from '../domain/types';
 
 export const GEMINI_KEY_STORAGE_KEY = 'platesplit_gemini_api_key';
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_MODEL_CANDIDATES = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+] as const;
+
+export const RECEIPT_EXTRACTION_PROMPT = `Parse this Indian restaurant or food delivery bill image (Swiggy, Zomato, Dineout, Petpooja, DotPe, or thermal POS receipt).
+Return ONLY valid JSON matching this exact schema (no markdown explanation):
+{
+  "items": [{ "name": string, "qty": number, "unitPrice": number, "lineTotal": number, "diet": "veg" | "non-veg" | "all" }],
+  "subtotal": number | null,
+  "taxTotal": number,
+  "deliveryFee": number,
+  "serviceFee": number,
+  "packagingFee": number,
+  "roundOff": number,
+  "discounts": [{ "label": string, "amount": number, "scope": "all" | "veg" | "non-veg" }],
+  "grandTotal": number | null,
+  "totalQty": number | null
+}
+
+Strict rules:
+- IGNORE restaurant name, address, phone, GSTIN/GST NO, FSSAI, date/time, table/dine-in count, cashier, bill no, token no, payment summary, card, balance, and "Thank you".
+- NEVER include "Total Qty", "Sub Total", "CGST", "SGST", "Round off", or "Grand Total" inside "items".
+- Skip free ₹0 add-on rows (e.g. "BBQ Sauce 1 0 0.00").
+- NEVER confuse the left serial number column (1, 2, 3...) with qty; use the Qty column.
+- Merge wrapped multi-line dish names into one full name (e.g. "Velluli Karam" + "Royyala Pulav" -> "Velluli Karam Royyala Pulav").
+- Verify qty * unitPrice ≈ lineTotal.
+- Classify diet accurately using Indian & regional dish names: chicken/kodi/mutton/lamb/mamsam/steak/sausage/fish/chepa/prawn/royyala/egg/guddu/non-veg -> "non-veg"; paneer/veg/dal/gobi/aloo/potato/dosa/idli/mokkajonna/garelu/kothimeera/eggless/pasta -> "veg"; shared water/breads/naan/roti/drinks/frappe/desserts/unknown -> "all".
+- Sum CGST + SGST + IGST into taxTotal ONCE (do not double-count Total Tax).
+- roundOff is signed (e.g. -0.20 or +0.24) and must NOT be placed in discounts.
+- Output plain rupee numbers (no ₹ symbol, no commas).`;
 
 export function getSavedGeminiApiKey(): string {
   try {
@@ -30,85 +61,21 @@ export function saveGeminiApiKey(key: string): void {
   }
 }
 
-async function fileToResizedBase64Jpeg(file: File): Promise<{ base64: string; mimeType: string }> {
-  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
-    return { base64: btoa(binary), mimeType: file.type || 'image/jpeg' };
+function toNumberOrZero(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const cleaned = value.replace(/[₹,\s]/g, '').trim();
+    const num = Number.parseFloat(cleaned);
+    return Number.isFinite(num) ? num : 0;
   }
-
-  const bitmap = await createImageBitmap(file);
-  const maxDim = 1600;
-  const scale = Math.max(bitmap.width, bitmap.height) > maxDim
-    ? maxDim / Math.max(bitmap.width, bitmap.height)
-    : 1;
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    bitmap.close();
-    throw new Error('Could not prepare image for AI scan.');
-  }
-  ctx.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-  const base64 = dataUrl.split(',')[1] ?? '';
-  return { base64, mimeType: 'image/jpeg' };
+  return 0;
 }
 
-interface GeminiBillResponse {
-  items?: Array<{
-    name?: string;
-    qty?: number;
-    unitPrice?: number;
-    lineTotal?: number;
-    diet?: string;
-  }>;
-  subtotal?: number | null;
-  taxTotal?: number;
-  deliveryFee?: number;
-  serviceFee?: number;
-  packagingFee?: number;
-  roundOff?: number;
-  discounts?: Array<{
-    label?: string;
-    amount?: number;
-    scope?: string;
-  }>;
-  grandTotal?: number | null;
-  totalQty?: number | null;
+function toNumberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = toNumberOrZero(value);
+  return num > 0 ? num : null;
 }
-
-const PROMPT = `You are parsing an Indian restaurant or food delivery bill image (Swiggy, Zomato, Dineout, Petpooja, or thermal POS receipt).
-Extract ONLY the structured JSON matching this schema:
-{
-  "items": [{ "name": string, "qty": number, "unitPrice": number, "lineTotal": number, "diet": "veg" | "non-veg" | "all" }],
-  "subtotal": number | null,
-  "taxTotal": number,
-  "deliveryFee": number,
-  "serviceFee": number,
-  "packagingFee": number,
-  "roundOff": number,
-  "discounts": [{ "label": string, "amount": number, "scope": "all" | "veg" | "non-veg" }],
-  "grandTotal": number | null,
-  "totalQty": number | null
-}
-
-Strict rules:
-- IGNORE restaurant name, address, phone, GSTIN/GST NO, FSSAI, date/time, table/dine-in count, cashier, bill no, token no, and "Thank you".
-- NEVER include "Total Qty", "Sub Total", "CGST", "SGST", "Round off", or "Grand Total" inside "items".
-- NEVER confuse the serial number column (1, 2, 3...) with qty! Use the Qty column.
-- Merge wrapped multi-line dish names into one full name (e.g., "Velluli Karam" + "Royyala Pulav" -> "Velluli Karam Royyala Pulav").
-- Verify qty * unitPrice ≈ lineTotal.
-- Set diet accurately using Indian & regional dish meanings: chicken/kodi/mutton/mamsam/fish/chepa/prawn/royyala/egg/guddu/non-veg -> "non-veg"; paneer/veg/dal/gobi/aloo/dosa/idli/mokkajonna/garelu/kothimeera -> "veg"; shared water/breads/naan/roti/drinks/desserts/unknown -> "all".
-- Sum CGST + SGST + IGST into taxTotal ONCE (do not double-count Total Tax).
-- roundOff is signed (e.g., -0.20 or +0.35) and must NOT be placed in discounts.
-- All currency values are plain rupee numbers (not strings, no ₹ symbol).`;
 
 function normalizeDiet(raw: string | undefined, name: string): AllocationMode {
   if (raw === 'veg' || raw === 'non-veg' || raw === 'all') return raw;
@@ -120,89 +87,93 @@ function normalizeScope(raw: string | undefined): DiscountScope {
   return 'all';
 }
 
-export async function scanReceiptWithGemini(
-  file: File,
-  apiKey: string,
-  model = DEFAULT_GEMINI_MODEL,
-): Promise<{ parsed: ParsedReceipt; rawJson: string }> {
-  const cleanKey = apiKey.trim();
-  if (!cleanKey) {
-    throw new Error('Enter your Gemini API key first.');
+interface RawAiBillJson {
+  items?: Array<{
+    name?: unknown;
+    qty?: unknown;
+    unitPrice?: unknown;
+    lineTotal?: unknown;
+    diet?: unknown;
+  }>;
+  subtotal?: unknown;
+  taxTotal?: unknown;
+  deliveryFee?: unknown;
+  serviceFee?: unknown;
+  packagingFee?: unknown;
+  roundOff?: unknown;
+  discounts?: Array<{
+    label?: unknown;
+    amount?: unknown;
+    scope?: unknown;
+  }>;
+  grandTotal?: unknown;
+  totalQty?: unknown;
+}
+
+/**
+ * Strips optional ```json ... ``` markdown fences and parses structured bill JSON
+ * from either Gemini API or a pasted ChatGPT / Gemini / Claude app reply.
+ */
+export function parseStructuredBillJson(rawText: string): ParsedReceipt | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+
+  // Extract JSON object inside code fences or outermost braces
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  let candidate = fenced ? fenced[1].trim() : trimmed;
+  if (!candidate.startsWith('{')) {
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      candidate = candidate.slice(firstBrace, lastBrace + 1);
+    } else {
+      return null;
+    }
   }
 
-  const { base64, mimeType } = await fileToResizedBase64Jpeg(file);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': cleanKey,
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: PROMPT },
-            { inline_data: { mime_type: mimeType, data: base64 } },
-          ],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0,
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(
-      response.status === 400 || response.status === 403
-        ? 'Gemini rejected the API key or request. Check your key at aistudio.google.com/apikey.'
-        : response.status === 429
-          ? 'Gemini free-tier rate limit hit. Wait a moment and try again.'
-          : `Gemini scan failed (${response.status}). ${detail.slice(0, 120)}`,
-    );
+  let data: RawAiBillJson;
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    data = parsed as RawAiBillJson;
+  } catch {
+    return null;
   }
 
-  const payload = (await response.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const rawJson = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-  if (!rawJson.trim()) {
-    throw new Error('Gemini returned an empty response for this image.');
-  }
+  if (!Array.isArray(data.items)) return null;
 
-  const data = JSON.parse(rawJson) as GeminiBillResponse;
-  const items = (data.items ?? [])
-    .filter((it) => it && typeof it.name === 'string' && it.name.trim())
+  const items = data.items
+    .filter((it) => it && typeof it === 'object' && typeof it.name === 'string' && it.name.trim())
     .map((it) => {
-      const name = it.name!.trim();
-      const qty = typeof it.qty === 'number' && it.qty > 0 ? it.qty : 1;
-      let unitPricePaise = typeof it.unitPrice === 'number' && it.unitPrice > 0
-        ? rupeesToPaise(it.unitPrice)
-        : 0;
-      if (unitPricePaise === 0 && typeof it.lineTotal === 'number' && it.lineTotal > 0) {
-        unitPricePaise = Math.round(rupeesToPaise(it.lineTotal) / qty);
+      const name = String(it.name).trim();
+      const qtyRaw = toNumberOrZero(it.qty);
+      const qty = qtyRaw > 0 ? qtyRaw : 1;
+      const unitNum = toNumberOrZero(it.unitPrice);
+      const lineNum = toNumberOrZero(it.lineTotal);
+      let unitPricePaise = unitNum > 0 ? rupeesToPaise(unitNum) : 0;
+      if (unitPricePaise === 0 && lineNum > 0) {
+        unitPricePaise = Math.round(rupeesToPaise(lineNum) / qty);
       }
+      // Skip accidental ₹0 add-on rows
+      if (unitPricePaise <= 0) return null;
       return {
         id: createId('ai_i'),
         name,
         qty,
         unitPricePaise,
-        allocation: normalizeDiet(it.diet, name),
+        allocation: normalizeDiet(typeof it.diet === 'string' ? it.diet : undefined, name),
         included: true,
       };
-    });
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 
-  const discounts = (data.discounts ?? [])
-    .filter((d) => d && typeof d.amount === 'number' && d.amount > 0)
+  const discounts = (Array.isArray(data.discounts) ? data.discounts : [])
+    .filter((d) => d && typeof d === 'object' && toNumberOrZero(d.amount) > 0)
     .map((d) => ({
       id: createId('ai_d'),
       label: typeof d.label === 'string' && d.label.trim() ? d.label.trim() : 'Discount',
-      amountPaise: rupeesToPaise(d.amount!),
-      scope: normalizeScope(d.scope),
+      amountPaise: rupeesToPaise(toNumberOrZero(d.amount)),
+      scope: normalizeScope(typeof d.scope === 'string' ? d.scope : undefined),
       included: true,
     }));
 
@@ -211,26 +182,189 @@ export async function scanReceiptWithGemini(
     0,
   );
   const itemsQtySum = items.reduce((sum, item) => sum + item.qty, 0);
+  const subtotalNum = toNumberOrNull(data.subtotal);
+  const grandTotalNum = toNumberOrNull(data.grandTotal);
+  const totalQtyNum = toNumberOrNull(data.totalQty);
+  const roundOffNum = toNumberOrZero(data.roundOff);
 
   return {
-    parsed: {
-      items,
-      taxPaise: typeof data.taxTotal === 'number' && data.taxTotal > 0 ? rupeesToPaise(data.taxTotal) : 0,
-      deliveryFeePaise: typeof data.deliveryFee === 'number' && data.deliveryFee > 0 ? rupeesToPaise(data.deliveryFee) : 0,
-      serviceFeePaise: typeof data.serviceFee === 'number' && data.serviceFee > 0 ? rupeesToPaise(data.serviceFee) : 0,
-      packagingFeePaise: typeof data.packagingFee === 'number' && data.packagingFee > 0 ? rupeesToPaise(data.packagingFee) : 0,
-      roundOffPaise: typeof data.roundOff === 'number' ? rupeesToPaise(data.roundOff) : 0,
-      discounts,
-      detectedSubtotalPaise: typeof data.subtotal === 'number' && data.subtotal > 0 ? rupeesToPaise(data.subtotal) : null,
-      detectedGrandTotalPaise: typeof data.grandTotal === 'number' && data.grandTotal > 0 ? rupeesToPaise(data.grandTotal) : null,
-      detectedQtyTotal: typeof data.totalQty === 'number' && data.totalQty > 0 ? data.totalQty : null,
-      detectedItemCount: items.length,
-      missingSerials: [],
-      maxSerial: null,
-      itemsSumPaise,
-      itemsQtySum,
-      rawLineCount: items.length,
-    },
-    rawJson,
+    items,
+    taxPaise: Math.max(0, rupeesToPaise(toNumberOrZero(data.taxTotal))),
+    deliveryFeePaise: Math.max(0, rupeesToPaise(toNumberOrZero(data.deliveryFee))),
+    serviceFeePaise: Math.max(0, rupeesToPaise(toNumberOrZero(data.serviceFee))),
+    packagingFeePaise: Math.max(0, rupeesToPaise(toNumberOrZero(data.packagingFee))),
+    roundOffPaise: rupeesToPaise(roundOffNum),
+    discounts,
+    detectedSubtotalPaise: subtotalNum !== null ? rupeesToPaise(subtotalNum) : null,
+    detectedGrandTotalPaise: grandTotalNum !== null ? rupeesToPaise(grandTotalNum) : null,
+    detectedQtyTotal: totalQtyNum,
+    detectedItemCount: items.length,
+    missingSerials: [],
+    maxSerial: null,
+    itemsSumPaise,
+    itemsQtySum,
+    rawLineCount: items.length,
   };
+}
+
+async function fileToResizedBase64Jpeg(
+  file: File,
+  rotationDeg = 0,
+): Promise<{ base64: string; mimeType: string }> {
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+    return { base64: btoa(binary), mimeType: file.type || 'image/jpeg' };
+  }
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    bitmap = await createImageBitmap(file);
+  }
+
+  const maxDim = 1800;
+  const normalizedRot = ((rotationDeg % 360) + 360) % 360;
+  const swap = normalizedRot === 90 || normalizedRot === 270;
+  const srcW = swap ? bitmap.height : bitmap.width;
+  const srcH = swap ? bitmap.width : bitmap.height;
+  const scale = Math.max(srcW, srcH) > maxDim ? maxDim / Math.max(srcW, srcH) : 1;
+  const width = Math.max(1, Math.round(srcW * scale));
+  const height = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    bitmap.close();
+    throw new Error('Could not prepare image for AI scan.');
+  }
+
+  ctx.translate(width / 2, height / 2);
+  ctx.rotate((normalizedRot * Math.PI) / 180);
+  const drawW = swap ? height : width;
+  const drawH = swap ? width : height;
+  ctx.drawImage(bitmap, -drawW / 2, -drawH / 2, drawW, drawH);
+  bitmap.close();
+
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  const base64 = dataUrl.split(',')[1] ?? '';
+  return { base64, mimeType: 'image/jpeg' };
+}
+
+export async function testGeminiApiKey(apiKey: string): Promise<{ ok: boolean; message: string; model?: string }> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    return { ok: false, message: 'Enter a Gemini API key first.' };
+  }
+
+  for (const model of GEMINI_MODEL_CANDIDATES) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: 'Reply with OK' }] }],
+          generationConfig: { maxOutputTokens: 5 },
+        }),
+      });
+      if (res.ok) {
+        return { ok: true, message: `Key works! Connected to ${model}.`, model };
+      }
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          message: 'API key was rejected. Double-check it at aistudio.google.com/apikey.',
+        };
+      }
+      if (res.status === 429) {
+        return { ok: false, message: 'Rate limit hit on free tier — key looks valid, wait a few seconds.' };
+      }
+      // 404 model unavailable -> try next candidate
+    } catch {
+      return { ok: false, message: 'Network error reaching Google Gemini API.' };
+    }
+  }
+  return { ok: false, message: 'No supported Gemini Flash model responded for this key.' };
+}
+
+export async function scanReceiptWithGemini(
+  file: File,
+  apiKey: string,
+  rotationDeg = 0,
+): Promise<{ parsed: ParsedReceipt; rawJson: string; model: string }> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    throw new Error('Enter your Gemini API key first.');
+  }
+
+  const { base64, mimeType } = await fileToResizedBase64Jpeg(file, rotationDeg);
+  let lastError = 'Gemini scan failed.';
+
+  for (const model of GEMINI_MODEL_CANDIDATES) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: RECEIPT_EXTRACTION_PROMPT },
+              { inline_data: { mime_type: mimeType, data: base64 } },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0,
+        },
+      }),
+    });
+
+    if (response.status === 404) {
+      // Model not enabled / deprecated — try next fallback candidate
+      lastError = `Model ${model} unavailable.`;
+      continue;
+    }
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(
+        response.status === 400 || response.status === 401 || response.status === 403
+          ? 'Gemini rejected the API key or request. Check your key at aistudio.google.com/apikey.'
+          : response.status === 429
+            ? 'Gemini free-tier rate limit hit. Wait a moment and try again.'
+            : `Gemini scan failed (${response.status}). ${detail.slice(0, 120)}`,
+      );
+    }
+
+    const payload = (await response.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawJson = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    if (!rawJson.trim()) {
+      throw new Error('Gemini returned an empty response for this image.');
+    }
+
+    const parsed = parseStructuredBillJson(rawJson);
+    if (!parsed) {
+      throw new Error('Could not parse Gemini JSON output. Try again or paste the bill text.');
+    }
+
+    return { parsed, rawJson, model };
+  }
+
+  throw new Error(lastError);
 }

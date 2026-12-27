@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseStructuredBillJson } from '../../services/geminiBillScanner';
 import { classifyDishDiet, parseReceiptText } from '../receiptParser';
 
 describe('classifyDishDiet', () => {
@@ -623,5 +624,37 @@ describe('parseReceiptText', () => {
     expect(result.items.every((i) => !/on 1|115\.00|cast|2\.5%/i.test(i.name))).toBe(true);
     expect(result.detectedSubtotalPaise).toBe(111500);
     expect(result.items.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('parses markdown-fenced AI JSON replies with string numbers and skips ₹0 add-ons', () => {
+    const reply = [
+      'Here is your bill:',
+      '```json',
+      JSON.stringify({
+        items: [
+          { name: 'Classic Chicken Steak', qty: '1', unitPrice: '342.86', lineTotal: '342.86', diet: 'non-veg' },
+          { name: 'BBQ Sauce', qty: 1, unitPrice: 0, lineTotal: 0, diet: 'all' },
+          { name: 'Bulls Eye Eggless', qty: 1, unitPrice: 157.14, lineTotal: 157.14, diet: 'veg' },
+          { name: 'Choco Mocha Frappe', qty: 1, unitPrice: 214.29, lineTotal: 214.29, diet: 'all' },
+        ],
+        subtotal: '714.29',
+        taxTotal: '35.72',
+        roundOff: '-0.01',
+        grandTotal: '750.00',
+        totalQty: 3,
+        discounts: [{ label: 'Card Off', amount: '50', scope: 'all' }],
+      }),
+      '```',
+    ].join('\n');
+
+    const parsed = parseStructuredBillJson(reply);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.items).toHaveLength(3);
+    expect(parsed!.items.map((i) => i.allocation)).toEqual(['non-veg', 'veg', 'all']);
+    expect(parsed!.itemsSumPaise).toBe(71429);
+    expect(parsed!.taxPaise).toBe(3572);
+    expect(parsed!.roundOffPaise).toBe(-1);
+    expect(parsed!.detectedGrandTotalPaise).toBe(75000);
+    expect(parsed!.discounts[0]).toMatchObject({ label: 'Card Off', amountPaise: 5000, scope: 'all' });
   });
 });
