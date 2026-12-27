@@ -2,7 +2,6 @@ import { createClient, type RealtimeChannel, type SupabaseClient, type User } fr
 import type { ParsedReceipt } from '../domain/receiptParser';
 import { parseAndValidateBackupJson } from '../domain/storage';
 import type { DietaryTag, Friend, PlateSplitState } from '../domain/types';
-import { normalizePhoneMatchKey } from './contacts';
 import { parseStructuredBillJson } from './geminiBillScanner';
 
 const SUPABASE_CONFIG_KEY = 'platesplit_supabase_config_v1';
@@ -450,12 +449,10 @@ export async function upsertMyProfile(profile: {
   const user = userRes.user;
   if (!user) return { ok: false, error: 'Sign in first.' };
 
-  const phoneDigits = normalizePhoneMatchKey(profile.phone);
   const payload = {
     user_id: user.id,
     display_name: profile.displayName.trim() || user.email?.split('@')[0] || 'Member',
     email: user.email?.toLowerCase() ?? null,
-    phone_digits: phoneDigits || null,
     dietary_tag: profile.dietaryTag ?? 'veg',
     upi_id: profile.upiId?.trim() || null,
     updated_at: new Date().toISOString(),
@@ -469,7 +466,6 @@ export async function upsertMyProfile(profile: {
       userId: user.id,
       displayName: payload.display_name,
       email: payload.email ?? undefined,
-      phoneDigits: phoneDigits || undefined,
       dietaryTag: payload.dietary_tag as DietaryTag,
       upiId: payload.upi_id ?? undefined,
     },
@@ -485,22 +481,19 @@ export async function saveRoomInviteForFriend(
   const { data: userRes } = await client.auth.getUser();
   if (!userRes.user) return false;
 
-  const phoneDigits = normalizePhoneMatchKey(friend.phone);
+  // Security: auto-invites match ONLY verified email addresses (never unverified phone numbers).
   const email = friend.email?.trim().toLowerCase() || '';
-  if (!phoneDigits && !email) return false;
+  if (!email) return false;
 
-  // Avoid duplicate pending invites for the same room + phone/email
   const existingRes = await client
     .from('room_invites')
-    .select('id, invitee_phone_digits, invitee_email')
+    .select('id, invitee_email')
     .eq('room_id', roomId)
     .eq('status', 'pending');
 
   if (existingRes.data) {
     const alreadyExists = existingRes.data.some(
-      (row) =>
-        (phoneDigits && row.invitee_phone_digits === phoneDigits) ||
-        (email && (row.invitee_email ?? '').toLowerCase() === email),
+      (row) => (row.invitee_email ?? '').toLowerCase() === email,
     );
     if (alreadyExists) return true;
   }
@@ -509,8 +502,7 @@ export async function saveRoomInviteForFriend(
     room_id: roomId,
     invited_by: userRes.user.id,
     invitee_name: friend.name,
-    invitee_phone_digits: phoneDigits || null,
-    invitee_email: email || null,
+    invitee_email: email,
     status: 'pending',
   });
   return !error;

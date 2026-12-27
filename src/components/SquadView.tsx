@@ -191,9 +191,9 @@ export function SquadView({
 
   const openInviteModal = (friend: Friend) => {
     setInviteFriend(friend);
-    if (activeRoomId && (friend.phone || friend.email)) {
+    if (activeRoomId && friend.email) {
       void saveRoomInviteForFriend(activeRoomId, friend).then((ok) => {
-        if (ok) onNotify(`Registered auto-invite for ${friend.name}`);
+        if (ok) onNotify(`Registered verified email invite for ${friend.name}`);
       });
     }
   };
@@ -602,16 +602,15 @@ export function SquadView({
         title={inviteFriend ? `Invite ${inviteFriend.name}` : 'Invite Friend'}
         subtitle={
           activeRoomCode
-            ? `Live room ${activeRoomCode} — auto-matches ${inviteFriend?.phone || inviteFriend?.email ? 'their phone/email' : 'anyone with this link'}.`
+            ? `Private live room ${activeRoomCode} — requires verified email sign-in.`
             : 'Turn on Live Sync first so edits update on both phones.'
         }
       >
         {inviteFriend && activeRoomCode && (
           <div className="space-y-2.5">
-            {(inviteFriend.phone || inviteFriend.email) && (
+            {inviteFriend.email && (
               <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-900">
-                Auto-invite saved for{' '}
-                <strong>{inviteFriend.phone || inviteFriend.email}</strong> — when they sign in with it, PlateSplit connects them automatically!
+                Verified email invite saved for <strong>{inviteFriend.email}</strong> — when they sign in with that email, PlateSplit connects them automatically!
               </p>
             )}
             <a

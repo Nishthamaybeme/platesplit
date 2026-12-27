@@ -9,9 +9,9 @@ import {
   LogOut,
   Mail,
   MessageCircle,
-  Phone,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Share2,
   Sparkles,
   UserCheck,
@@ -58,8 +58,6 @@ interface SyncViewProps {
   onUserChange: (user: User | null) => void;
   onProfileChange: (profile: UserProfile | null) => void;
   onActiveRoomChange: (room: SyncRoomInfo | null) => void;
-  onInstantPhoneConnect: (data: { name: string; phone: string; dietaryTag: 'veg' | 'non-veg' }) => Promise<void>;
-  anonymousDisabledHint?: boolean;
   onRefreshAccountData: () => Promise<void>;
   onClearPendingInviteCode: () => void;
   onApplyRemoteState: (next: PlateSplitState) => void;
@@ -81,8 +79,6 @@ export function SyncView({
   onUserChange,
   onProfileChange,
   onActiveRoomChange,
-  onInstantPhoneConnect,
-  anonymousDisabledHint = false,
   onRefreshAccountData,
   onClearPendingInviteCode,
   onApplyRemoteState,
@@ -103,11 +99,9 @@ export function SyncView({
   const [email, setEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
-  const [showEmailLogin, setShowEmailLogin] = useState(false);
 
   const meFriend = state.friends.find((f) => f.isMe);
   const [displayName, setDisplayName] = useState(profile?.displayName ?? meFriend?.name ?? '');
-  const [phoneInput, setPhoneInput] = useState(profile?.phoneDigits ?? meFriend?.phone ?? '');
   const [roomName, setRoomName] = useState('');
   const [inviteInput, setInviteInput] = useState(pendingInviteCode);
 
@@ -123,8 +117,7 @@ export function SyncView({
 
   useEffect(() => {
     if (profile?.displayName) setDisplayName(profile.displayName);
-    if (profile?.phoneDigits) setPhoneInput(profile.phoneDigits);
-  }, [profile?.displayName, profile?.phoneDigits]);
+  }, [profile?.displayName]);
 
   const handleSaveConfig = () => {
     if (!urlDraft.trim() || !keyDraft.trim()) {
@@ -187,7 +180,6 @@ export function SyncView({
     setFeedback(null);
     const res = await upsertMyProfile({
       displayName: displayName.trim() || user?.email?.split('@')[0] || 'Member',
-      phone: phoneInput.trim(),
       dietaryTag: meFriend?.dietaryTag ?? 'veg',
       upiId: meFriend?.upiId,
     });
@@ -199,7 +191,7 @@ export function SyncView({
       onNotify('Profile saved & checked invites!');
       setFeedback({
         ok: true,
-        text: 'Profile saved! Any friends who invited your email or phone number will now appear automatically below.',
+        text: 'Display name saved! Any pending squad invites sent to your verified email appear automatically.',
       });
     }
     setBusy(false);
@@ -213,7 +205,6 @@ export function SyncView({
     if (!profile) {
       const pRes = await upsertMyProfile({
         displayName: displayName.trim() || user?.email?.split('@')[0] || 'Member',
-        phone: phoneInput.trim(),
         dietaryTag: meFriend?.dietaryTag ?? 'veg',
         upiId: meFriend?.upiId,
       });
@@ -224,10 +215,9 @@ export function SyncView({
     if (!res.ok) {
       setFeedback({ ok: false, text: res.error });
     } else {
-      // Automatically register pending invites for every friend who already has a phone/email saved!
       await Promise.all(
         state.friends
-          .filter((f) => !f.isMe && (f.phone || f.email))
+          .filter((f) => !f.isMe && Boolean(f.email))
           .map((f) => saveRoomInviteForFriend(res.room.id, f)),
       );
       onActiveRoomChange(res.room);
@@ -236,7 +226,7 @@ export function SyncView({
       onNotify(`Live room "${res.room.name}" ready!`);
       setFeedback({
         ok: true,
-        text: `Live sync ON! Your friends with saved phone/email are auto-invited, or share code ${res.room.inviteCode} on WhatsApp.`,
+        text: `Live sync ON! Friends with a saved email are auto-invited, or share code ${res.room.inviteCode} on WhatsApp.`,
       });
     }
     setBusy(false);
@@ -457,134 +447,55 @@ export function SyncView({
         </p>
       )}
 
-      {/* Instant Phone + Name Connect (no email, no localhost redirects!) */}
+      {/* Secure Verified Email Login (ONLY secure free option — prevents spoofing & bot spam) */}
       {configured && !user && (
-        <div className="space-y-3">
-          <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-            <div className="flex items-center gap-2">
-              <Phone className="h-4 w-4 text-teal-700" />
-              <h3 className="text-sm font-bold text-stone-900">Connect with Name &amp; Phone</h3>
-            </div>
-            <p className="mt-1 text-xs text-stone-500">
-              No email link, no password, no SMS cost — friends who added your phone number match and sync automatically.
-            </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!displayName.trim()) {
-                  setFeedback({ ok: false, text: 'Enter your name first.' });
-                  return;
-                }
-                setBusy(true);
-                setFeedback(null);
-                void onInstantPhoneConnect({
-                  name: displayName.trim(),
-                  phone: phoneInput.trim(),
-                  dietaryTag: meFriend?.dietaryTag ?? 'veg',
-                }).finally(() => setBusy(false));
-              }}
-              className="mt-3 space-y-2.5"
+        <section className="space-y-3 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4.5 w-4.5 text-emerald-700" />
+            <h3 className="text-sm font-bold text-stone-900">Secure Sign In (Verified Email)</h3>
+          </div>
+          <p className="text-xs leading-relaxed text-stone-500">
+            We verify email ownership so strangers can&apos;t guess a phone number and view your group&apos;s bills, UPI IDs, or receipt photos. Free forever — no password or SMS charges.
+          </p>
+          <form onSubmit={(e) => void handleMagicLink(e)} className="space-y-2.5">
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={busy || !email.trim()}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
             >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+              {otpSent ? 'Resend Sign-In Email' : 'Send Sign-In Link / Code'}
+            </button>
+          </form>
+
+          {otpSent && (
+            <form onSubmit={(e) => void handleVerifyOtp(e)} className="flex gap-2 border-t border-stone-100 pt-3">
               <input
                 type="text"
-                required
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Your Name (e.g. Nishtha)"
-                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
-              />
-              <input
-                type="tel"
-                inputMode="tel"
-                value={phoneInput}
-                onChange={(e) => setPhoneInput(e.target.value)}
-                placeholder="Your Phone (e.g. +91 98765 43210)"
-                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                inputMode="numeric"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 8))}
+                placeholder="6-digit code (optional)"
+                className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 font-mono text-sm font-bold tracking-widest text-stone-900 focus:border-teal-600 focus:outline-none"
               />
               <button
                 type="submit"
-                disabled={busy || !displayName.trim()}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+                disabled={busy || otpCode.trim().length < 6}
+                className="min-h-[40px] shrink-0 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white disabled:opacity-50"
               >
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Phone className="h-4 w-4" />}
-                Connect &amp; Sync Now
+                Verify
               </button>
             </form>
-
-            {anonymousDisabledHint && (
-              <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-950">
-                <strong>One-time project toggle needed:</strong> Enable{' '}
-                <em>Allow anonymous sign-ins</em> in Supabase{' '}
-                <a
-                  href="https://supabase.com/dashboard/project/quklqwymecaqmrpxqygy/auth/providers"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-bold underline"
-                >
-                  Auth → Providers
-                </a>{' '}
-                so Name + Phone login works with zero emails.
-              </div>
-            )}
-          </section>
-
-          <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-            <button
-              type="button"
-              onClick={() => setShowEmailLogin((v) => !v)}
-              className="flex w-full items-center justify-between text-left text-xs font-bold text-stone-600 hover:text-stone-900"
-            >
-              <span className="flex items-center gap-1.5">
-                <Mail className="h-3.5 w-3.5 text-teal-700" />
-                Optional: Sign in with email (backup across devices)
-              </span>
-              <span>{showEmailLogin ? 'Hide' : 'Show'}</span>
-            </button>
-
-            {showEmailLogin && (
-              <div className="mt-3 space-y-2.5 border-t border-stone-100 pt-3">
-                <form onSubmit={(e) => void handleMagicLink(e)} className="space-y-2.5">
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || !email.trim()}
-                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-teal-300 bg-teal-50 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
-                  >
-                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-                    {otpSent ? 'Resend Sign-In Email' : 'Send Email Link / Code'}
-                  </button>
-                </form>
-
-                {otpSent && (
-                  <form onSubmit={(e) => void handleVerifyOtp(e)} className="flex gap-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 8))}
-                      placeholder="6-digit code"
-                      className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 font-mono text-sm font-bold tracking-widest text-stone-900 focus:border-teal-600 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy || otpCode.trim().length < 6}
-                      className="min-h-[40px] shrink-0 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white disabled:opacity-50"
-                    >
-                      Verify
-                    </button>
-                  </form>
-                )}
-              </div>
-            )}
-          </section>
-        </div>
+          )}
+        </section>
       )}
 
       {/* Signed-in Account + Profile matching + Pending Invites + Rooms */}
@@ -592,11 +503,8 @@ export function SyncView({
         <>
           <section className="flex items-center justify-between gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-4 py-3 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
             <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">Signed in</p>
-              <p className="truncate text-sm font-bold text-stone-900">
-                {profile?.displayName || user.email || 'Connected device'}
-                {profile?.phoneDigits ? ` · ${profile.phoneDigits}` : ''}
-              </p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">Verified Account</p>
+              <p className="truncate text-sm font-bold text-stone-900">{user.email}</p>
             </div>
             <button
               type="button"
@@ -642,42 +550,29 @@ export function SyncView({
             </section>
           )}
 
-          {/* Splitwise-style profile matching card (Name + Phone) */}
+          {/* Display name card (verified email handles matching securely) */}
           <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
             <div className="flex items-center gap-2">
               <UserCheck className="h-4 w-4 text-teal-700" />
-              <h3 className="text-sm font-bold text-stone-900">Your Contact Profile</h3>
+              <h3 className="text-sm font-bold text-stone-900">Your Display Name</h3>
             </div>
             <p className="mt-0.5 text-xs text-stone-500">
-              Save your phone number so friends who added your number in their Squad connect to you automatically.
+              Shown to friends when you join or invite them. Invites match your verified email only.
             </p>
-            <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-3 space-y-2.5">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Your Name"
-                  className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3 py-2 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
-                />
-                <div className="relative flex items-center">
-                  <Phone className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-stone-400" />
-                  <input
-                    type="tel"
-                    value={phoneInput}
-                    onChange={(e) => setPhoneInput(e.target.value)}
-                    placeholder="Your Phone (+91...)"
-                    className="w-full rounded-xl border border-[#DFD7CC] bg-white py-2 pl-8 pr-3 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
-                  />
-                </div>
-              </div>
+            <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-3 flex gap-2">
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Your Name"
+                className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-white px-3 py-2 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+              />
               <button
                 type="submit"
                 disabled={busy}
-                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
+                className="min-h-[40px] shrink-0 rounded-xl border border-teal-300 bg-teal-50 px-3.5 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
               >
-                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserCheck className="h-3.5 w-3.5" />}
-                Save Profile &amp; Check Invites
+                Save
               </button>
             </form>
           </section>
@@ -795,7 +690,7 @@ export function SyncView({
                   <h3 className="text-sm font-bold text-stone-900">Start Live Sync for This Squad</h3>
                 </div>
                 <p className="mt-0.5 text-xs text-stone-500">
-                  Uploads your current friends &amp; outings to a private room and auto-invites friends who have a saved phone or email.
+                  Uploads your current friends &amp; outings to a private room and auto-invites friends who have a verified email saved.
                 </p>
                 <form onSubmit={(e) => void handleCreateRoom(e)} className="mt-3 flex gap-2">
                   <input

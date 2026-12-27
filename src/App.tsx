@@ -10,30 +10,22 @@ import {
   type SharedOutingPayload,
 } from './domain/shareLink';
 import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
-import type { DietaryTag, Friend, Outing, PlateSplitState } from './domain/types';
+import type { Friend, Outing, PlateSplitState } from './domain/types';
 import { useTheme } from './hooks/useTheme';
 import {
   acceptRoomInvite,
   buildRoomInviteUrl,
-  createSyncRoom,
   getMyPendingInvites,
   getMyProfile,
   getMyRooms,
   getSavedActiveRoom,
-  getSavedLocalIdentity,
   getSupabaseClient,
-  isSupabaseConfigured,
-  joinSyncRoomByCode,
   previewRoomByCode,
   pullRoomState,
   pushRoomState,
   saveActiveRoom,
-  saveLocalIdentity,
   saveRoomInviteForFriend,
-  signInAnonymouslyForPhoneSync,
   subscribeToRoomState,
-  upsertMyProfile,
-  type LocalUserIdentity,
   type PendingRoomInvite,
   type RoomPreview,
   type SyncRoomInfo,
@@ -48,7 +40,6 @@ import { OutingsListView } from './components/OutingsListView';
 import { SquadView } from './components/SquadView';
 import { SyncView } from './components/SyncView';
 import { Toast } from './components/Toast';
-import { WelcomeModal } from './components/WelcomeModal';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -88,12 +79,6 @@ export function App() {
   // Share-link (#share=...) and full squad snapshot (#squad=...) import preview state
   const [incomingShare, setIncomingShare] = useState<SharedOutingPayload | null>(null);
   const [incomingSquad, setIncomingSquad] = useState<{ friends: Friend[]; outings: Outing[] } | null>(null);
-
-  // First-open Splitwise-style Name + Phone onboarding
-  const [localIdentity, setLocalIdentity] = useState<LocalUserIdentity | null>(() => getSavedLocalIdentity());
-  const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => !getSavedLocalIdentity());
-  const [welcomeBusy, setWelcomeBusy] = useState(false);
-  const [anonymousDisabledHint, setAnonymousDisabledHint] = useState(false);
 
   // Supabase auth, profile matching & live sync room state
   const [supabaseConfigTick, setSupabaseConfigTick] = useState(0);
@@ -231,139 +216,6 @@ export function App() {
     }, 300);
   }, []);
 
-  /**
-   * Instant Splitwise-style onboarding:
-   * 1. Save "You" locally with Name + Phone + Diet
-   * 2. Start zero-email Supabase anonymous session (real JWT, zero localhost redirect!)
-   * 3. Upsert profile with normalized 10-digit phone number
-   * 4. Auto-join ?room=CODE if opened via invite link, OR check phone matches, OR auto-create live room
-   */
-  const handleInstantPhoneConnect = useCallback(
-    async (data: { name: string; phone: string; dietaryTag: DietaryTag }) => {
-      setWelcomeBusy(true);
-      const nextIdentity: LocalUserIdentity = {
-        name: data.name,
-        phone: data.phone,
-        dietaryTag: data.dietaryTag,
-        dismissed: true,
-      };
-      saveLocalIdentity(nextIdentity);
-      setLocalIdentity(nextIdentity);
-
-      // Update or add "You" locally (replacing sample state cleanly if untouched)
-      let nextStateSnapshot: PlateSplitState = state;
-      setState((prev) => {
-        const meObj: Friend = {
-          id: prev.friends.find((f) => f.isMe)?.id ?? 'f_me',
-          name: data.name,
-          dietaryTag: data.dietaryTag,
-          isPayer: true,
-          isMe: true,
-          ...(data.phone ? { phone: data.phone } : {}),
-        };
-        const updated: PlateSplitState = prev.isSampleData
-          ? { version: 1, friends: [meObj], outings: [], isSampleData: false, defaultCurrency: prev.defaultCurrency }
-          : prev.friends.some((f) => f.isMe)
-            ? {
-                ...prev,
-                isSampleData: false,
-                friends: prev.friends.map((f) => (f.isMe ? { ...f, ...meObj } : f)),
-              }
-            : { ...prev, isSampleData: false, friends: [meObj, ...prev.friends] };
-        nextStateSnapshot = updated;
-        return updated;
-      });
-
-      if (!isSupabaseConfigured()) {
-        setWelcomeOpen(false);
-        setWelcomeBusy(false);
-        notify(`Welcome, ${data.name}!`);
-        return;
-      }
-
-      const authRes = await signInAnonymouslyForPhoneSync();
-      if (!authRes.ok) {
-        if (authRes.anonymousDisabled) setAnonymousDisabledHint(true);
-        setWelcomeOpen(false);
-        setWelcomeBusy(false);
-        setActiveTab('sync');
-        notify(
-          authRes.anonymousDisabled
-            ? 'Flip "Allow anonymous sign-ins" ON once in Supabase to finish phone sync!'
-            : authRes.message,
-        );
-        return;
-      }
-
-      setAnonymousDisabledHint(false);
-      setAuthUser(authRes.user);
-      const profRes = await upsertMyProfile({
-        displayName: data.name,
-        phone: data.phone,
-        dietaryTag: data.dietaryTag,
-      });
-      if (profRes.ok) setProfile(profRes.profile);
-
-      // Priority 1: opened via ?room=CODE invite link
-      if (pendingInviteCode) {
-        const joinRes = await joinSyncRoomByCode(pendingInviteCode, data.name);
-        if (joinRes.ok) {
-          setActiveRoom(joinRes.room);
-          setPendingInviteCode('');
-          setPendingRoomPreview(null);
-          if (joinRes.state) applyRemoteState(joinRes.state);
-          await refreshAccountData();
-          setWelcomeOpen(false);
-          setWelcomeBusy(false);
-          notify(`Joined "${joinRes.room.name}" — syncing live!`);
-          return;
-        }
-      }
-
-      // Priority 2: already belongs to a room
-      const rooms = await getMyRooms();
-      setMyRooms(rooms);
-      if (rooms.length > 0) {
-        saveActiveRoom(rooms[0]);
-        setActiveRoom(rooms[0]);
-        const remote = await pullRoomState(rooms[0].id);
-        if (remote) applyRemoteState(remote);
-        setWelcomeOpen(false);
-        setWelcomeBusy(false);
-        notify(`Synced "${rooms[0].name}"!`);
-        return;
-      }
-
-      // Priority 3: pending invite matching their phone number!
-      const invites = await getMyPendingInvites();
-      setPendingInvites(invites);
-      if (invites.length > 0) {
-        setWelcomeOpen(false);
-        setWelcomeBusy(false);
-        notify(`Found ${invites.length} squad invite${invites.length === 1 ? '' : 's'} matching your phone!`);
-        return;
-      }
-
-      // Priority 4: auto-create their live cloud room so adding friends immediately syncs
-      const roomRes = await createSyncRoom(`${data.name}'s Squad`, data.name, nextStateSnapshot);
-      if (roomRes.ok) {
-        setActiveRoom(roomRes.room);
-        await Promise.all(
-          nextStateSnapshot.friends
-            .filter((f) => !f.isMe && (f.phone || f.email))
-            .map((f) => saveRoomInviteForFriend(roomRes.room.id, f)),
-        );
-        await refreshAccountData();
-        notify(`Welcome, ${data.name}! Live sync is ON.`);
-      } else {
-        notify(`Welcome, ${data.name}!`);
-      }
-      setWelcomeOpen(false);
-      setWelcomeBusy(false);
-    },
-    [state, pendingInviteCode, applyRemoteState, refreshAccountData, notify],
-  );
-
   // Subscribe to active room live updates
   useEffect(() => {
     if (!activeRoom || !authUser) {
@@ -467,7 +319,7 @@ export function App() {
         friends: [...prev.friends, friend],
       };
     });
-    if (activeRoom && authUser && !friend.isMe && (friend.phone || friend.email)) {
+    if (activeRoom && authUser && !friend.isMe && friend.email) {
       void saveRoomInviteForFriend(activeRoom.id, friend);
     }
   };
@@ -763,8 +615,6 @@ export function App() {
               onUserChange={setAuthUser}
               onProfileChange={setProfile}
               onActiveRoomChange={setActiveRoom}
-              onInstantPhoneConnect={handleInstantPhoneConnect}
-              anonymousDisabledHint={anonymousDisabledHint}
               onRefreshAccountData={refreshAccountData}
               onClearPendingInviteCode={() => {
                 setPendingInviteCode('');
@@ -911,27 +761,6 @@ export function App() {
           </div>
         )}
       </ModalSheet>
-
-      <WelcomeModal
-        open={welcomeOpen && !incomingShare && !incomingSquad}
-        initialName={localIdentity?.name ?? ''}
-        initialPhone={localIdentity?.phone ?? ''}
-        initialDiet={localIdentity?.dietaryTag ?? 'veg'}
-        busy={welcomeBusy}
-        inviteRoomName={pendingRoomPreview?.name ?? null}
-        onComplete={(data) => void handleInstantPhoneConnect(data)}
-        onSkip={() => {
-          const skipped: LocalUserIdentity = {
-            name: localIdentity?.name ?? '',
-            phone: localIdentity?.phone ?? '',
-            dietaryTag: localIdentity?.dietaryTag ?? 'veg',
-            dismissed: true,
-          };
-          saveLocalIdentity(skipped);
-          setLocalIdentity(skipped);
-          setWelcomeOpen(false);
-        }}
-      />
 
       <Toast message={toast} />
     </div>
