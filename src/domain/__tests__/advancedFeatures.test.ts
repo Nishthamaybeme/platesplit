@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { calculateOuting } from '../calculator';
 import { formatMoney } from '../currency';
-import { buildOutingShareUrl, parseShareHash } from '../shareLink';
+import {
+  buildFullSquadShareUrl,
+  buildOutingShareUrl,
+  parseShareHash,
+  parseSquadSnapshotHash,
+} from '../shareLink';
+import { normalizePhoneMatchKey } from '../../services/contacts';
 import type { Friend, Outing } from '../types';
 
 const FRIENDS: Friend[] = [
@@ -164,6 +170,22 @@ describe('clickable #share= outing links', () => {
       expect(parsed.payload.outing.title).toBe('Indiranagar Pizza');
       expect(parsed.payload.outing.currency).toBe('USD');
       expect(parsed.payload.friends).toHaveLength(2); // only referenced a & p, not r
+    }
+  });
+
+  it('round-trips full squad snapshots (#squad=) and normalizes phone match keys identically', async () => {
+    expect(normalizePhoneMatchKey('+91 98765-43210')).toBe('9876543210');
+    expect(normalizePhoneMatchKey('09876543210')).toBe('9876543210');
+    expect(normalizePhoneMatchKey('9876543210')).toBe('9876543210');
+    expect(normalizePhoneMatchKey('123')).toBe('');
+
+    const url = await buildFullSquadShareUrl(FRIENDS, [], 'https://example.com/platesplit/');
+    expect(url).toContain('#squad=');
+    const parsed = await parseSquadSnapshotHash(url.slice(url.indexOf('#squad=')));
+    expect(parsed?.ok).toBe(true);
+    if (parsed && parsed.ok) {
+      expect(parsed.friends).toHaveLength(3);
+      expect(parsed.friends[0].name).toBe('Arjun');
     }
   });
 });

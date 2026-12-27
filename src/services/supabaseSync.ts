@@ -1,7 +1,8 @@
 import { createClient, type RealtimeChannel, type SupabaseClient, type User } from '@supabase/supabase-js';
 import type { ParsedReceipt } from '../domain/receiptParser';
 import { parseAndValidateBackupJson } from '../domain/storage';
-import type { PlateSplitState } from '../domain/types';
+import type { DietaryTag, Friend, PlateSplitState } from '../domain/types';
+import { normalizePhoneMatchKey } from './contacts';
 import { parseStructuredBillJson } from './geminiBillScanner';
 
 const SUPABASE_CONFIG_KEY = 'platesplit_supabase_config_v1';
@@ -16,6 +17,31 @@ export interface SyncRoomInfo {
   id: string;
   inviteCode: string;
   name: string;
+  memberCount?: number;
+}
+
+export interface UserProfile {
+  userId: string;
+  displayName: string;
+  email?: string;
+  phoneDigits?: string;
+  dietaryTag: DietaryTag;
+  upiId?: string;
+}
+
+export interface PendingRoomInvite {
+  inviteId: string;
+  roomId: string;
+  roomName: string;
+  inviteCode: string;
+  inviterName: string;
+  matchedBy: 'email' | 'phone';
+}
+
+export interface RoomPreview {
+  name: string;
+  inviteCode: string;
+  memberCount: number;
 }
 
 export function getSupabaseConfig(): SupabaseConfig | null {
@@ -121,6 +147,21 @@ export async function sendMagicLinkSignIn(email: string): Promise<{ ok: boolean;
   });
   if (error) return { ok: false, message: error.message };
   return { ok: true, message: 'Check your email for the sign-in magic link!' };
+}
+
+export async function verifyEmailOtpCode(
+  email: string,
+  token: string,
+): Promise<{ ok: boolean; user: User | null; message: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, user: null, message: 'Supabase not configured.' };
+  const { data, error } = await client.auth.verifyOtp({
+    email: email.trim(),
+    token: token.trim(),
+    type: 'email',
+  });
+  if (error) return { ok: false, user: null, message: error.message };
+  return { ok: true, user: data.user ?? null, message: 'Signed in! Live sync is ready.' };
 }
 
 export async function signOutSupabase(): Promise<void> {
@@ -289,6 +330,179 @@ export function subscribeToRoomState(
   return () => {
     void client.removeChannel(channel);
   };
+}
+
+export async function previewRoomByCode(inviteCode: string): Promise<RoomPreview | null> {
+  const client = getSupabaseClient();
+  if (!client || !inviteCode.trim()) return null;
+  const { data, error } = await client.rpc('preview_room_by_code', {
+    p_code: inviteCode.trim().toUpperCase(),
+  });
+  if (error || !Array.isArray(data) || data.length === 0) return null;
+  const row = data[0] as { name: string; invite_code: string; member_count: number };
+  return {
+    name: row.name,
+    inviteCode: row.invite_code,
+    memberCount: Number(row.member_count ?? 1),
+  };
+}
+
+export async function getMyRooms(): Promise<SyncRoomInfo[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data, error } = await client.rpc('get_my_rooms');
+  if (error || !Array.isArray(data)) return [];
+  return (data as Array<{ id: string; invite_code: string; name: string; member_count: number }>).map(
+    (r) => ({
+      id: r.id,
+      inviteCode: r.invite_code,
+      name: r.name,
+      memberCount: Number(r.member_count ?? 1),
+    }),
+  );
+}
+
+export async function getMyProfile(): Promise<UserProfile | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const { data: userRes } = await client.auth.getUser();
+  if (!userRes.user) return null;
+  const { data, error } = await client
+    .from('profiles')
+    .select('user_id, display_name, email, phone_digits, dietary_tag, upi_id')
+    .eq('user_id', userRes.user.id)
+    .maybeSingle();
+  if (error || !data) return null;
+  return {
+    userId: data.user_id,
+    displayName: data.display_name,
+    email: data.email ?? undefined,
+    phoneDigits: data.phone_digits ?? undefined,
+    dietaryTag: data.dietary_tag === 'non-veg' ? 'non-veg' : 'veg',
+    upiId: data.upi_id ?? undefined,
+  };
+}
+
+export async function upsertMyProfile(profile: {
+  displayName: string;
+  phone?: string;
+  dietaryTag?: DietaryTag;
+  upiId?: string;
+}): Promise<{ ok: true; profile: UserProfile } | { ok: false; error: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, error: 'Supabase not configured.' };
+  const { data: userRes } = await client.auth.getUser();
+  const user = userRes.user;
+  if (!user) return { ok: false, error: 'Sign in first.' };
+
+  const phoneDigits = normalizePhoneMatchKey(profile.phone);
+  const payload = {
+    user_id: user.id,
+    display_name: profile.displayName.trim() || user.email?.split('@')[0] || 'Member',
+    email: user.email?.toLowerCase() ?? null,
+    phone_digits: phoneDigits || null,
+    dietary_tag: profile.dietaryTag ?? 'veg',
+    upi_id: profile.upiId?.trim() || null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const { error } = await client.from('profiles').upsert(payload);
+  if (error) return { ok: false, error: error.message };
+  return {
+    ok: true,
+    profile: {
+      userId: user.id,
+      displayName: payload.display_name,
+      email: payload.email ?? undefined,
+      phoneDigits: phoneDigits || undefined,
+      dietaryTag: payload.dietary_tag as DietaryTag,
+      upiId: payload.upi_id ?? undefined,
+    },
+  };
+}
+
+export async function saveRoomInviteForFriend(
+  roomId: string,
+  friend: Friend,
+): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+  const { data: userRes } = await client.auth.getUser();
+  if (!userRes.user) return false;
+
+  const phoneDigits = normalizePhoneMatchKey(friend.phone);
+  const email = friend.email?.trim().toLowerCase() || '';
+  if (!phoneDigits && !email) return false;
+
+  // Avoid duplicate pending invites for the same room + phone/email
+  const existingRes = await client
+    .from('room_invites')
+    .select('id, invitee_phone_digits, invitee_email')
+    .eq('room_id', roomId)
+    .eq('status', 'pending');
+
+  if (existingRes.data) {
+    const alreadyExists = existingRes.data.some(
+      (row) =>
+        (phoneDigits && row.invitee_phone_digits === phoneDigits) ||
+        (email && (row.invitee_email ?? '').toLowerCase() === email),
+    );
+    if (alreadyExists) return true;
+  }
+
+  const { error } = await client.from('room_invites').insert({
+    room_id: roomId,
+    invited_by: userRes.user.id,
+    invitee_name: friend.name,
+    invitee_phone_digits: phoneDigits || null,
+    invitee_email: email || null,
+    status: 'pending',
+  });
+  return !error;
+}
+
+export async function getMyPendingInvites(): Promise<PendingRoomInvite[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data, error } = await client.rpc('get_my_pending_invites');
+  if (error || !Array.isArray(data)) return [];
+  return (
+    data as Array<{
+      invite_id: string;
+      room_id: string;
+      room_name: string;
+      invite_code: string;
+      inviter_name: string;
+      matched_by: string;
+    }>
+  ).map((row) => ({
+    inviteId: row.invite_id,
+    roomId: row.room_id,
+    roomName: row.room_name,
+    inviteCode: row.invite_code,
+    inviterName: row.inviter_name,
+    matchedBy: row.matched_by === 'email' ? 'email' : 'phone',
+  }));
+}
+
+export async function acceptRoomInvite(
+  inviteId: string,
+  displayName: string,
+): Promise<{ ok: true; room: SyncRoomInfo; state: PlateSplitState | null } | { ok: false; error: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, error: 'Supabase not configured.' };
+  const { data, error } = await client.rpc('accept_room_invite', {
+    p_invite_id: inviteId,
+    p_display_name: displayName.trim() || 'Member',
+  });
+  if (error || !Array.isArray(data) || data.length === 0) {
+    return { ok: false, error: error?.message ?? 'Could not accept invite.' };
+  }
+  const row = data[0] as { id: string; invite_code: string; name: string };
+  const room: SyncRoomInfo = { id: row.id, inviteCode: row.invite_code, name: row.name };
+  saveActiveRoom(room);
+  const remoteState = await pullRoomState(room.id);
+  return { ok: true, room, state: remoteState };
 }
 
 export async function uploadCloudReceiptPhoto(

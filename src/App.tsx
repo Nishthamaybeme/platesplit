@@ -4,18 +4,32 @@ import type { User } from '@supabase/supabase-js';
 import { calculateCumulativeBalances } from './domain/balances';
 import { formatMoney, type CurrencyCode } from './domain/currency';
 import { createEmptyState, createMeFriend, createSampleState } from './domain/sampleData';
-import { parseShareHash, type SharedOutingPayload } from './domain/shareLink';
+import {
+  parseShareHash,
+  parseSquadSnapshotHash,
+  type SharedOutingPayload,
+} from './domain/shareLink';
 import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
 import type { Friend, Outing, PlateSplitState } from './domain/types';
 import { useTheme } from './hooks/useTheme';
 import {
+  acceptRoomInvite,
   buildRoomInviteUrl,
+  getMyPendingInvites,
+  getMyProfile,
+  getMyRooms,
   getSavedActiveRoom,
   getSupabaseClient,
+  previewRoomByCode,
   pullRoomState,
   pushRoomState,
+  saveActiveRoom,
+  saveRoomInviteForFriend,
   subscribeToRoomState,
+  type PendingRoomInvite,
+  type RoomPreview,
   type SyncRoomInfo,
+  type UserProfile,
 } from './services/supabaseSync';
 import { BackupView } from './components/BackupView';
 import { BalancesView } from './components/BalancesView';
@@ -62,12 +76,17 @@ export function App() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const theme = useTheme();
 
-  // Share-link (#share=...) import preview state
+  // Share-link (#share=...) and full squad snapshot (#squad=...) import preview state
   const [incomingShare, setIncomingShare] = useState<SharedOutingPayload | null>(null);
+  const [incomingSquad, setIncomingSquad] = useState<{ friends: Friend[]; outings: Outing[] } | null>(null);
 
-  // Supabase auth & live sync room state
+  // Supabase auth, profile matching & live sync room state
   const [supabaseConfigTick, setSupabaseConfigTick] = useState(0);
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [myRooms, setMyRooms] = useState<SyncRoomInfo[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<PendingRoomInvite[]>([]);
+  const [pendingRoomPreview, setPendingRoomPreview] = useState<RoomPreview | null>(null);
   const [activeRoom, setActiveRoom] = useState<SyncRoomInfo | null>(() => getSavedActiveRoom());
   const [pendingInviteCode, setPendingInviteCode] = useState('');
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'live' | 'error'>('idle');
@@ -102,20 +121,34 @@ export function App() {
     };
   }, []);
 
-  // Detect ?room=CODE invite query parameter on load
+  // Detect ?room=CODE invite query parameter on load & fetch public preview
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get('room');
     if (code && code.trim()) {
-      setPendingInviteCode(code.trim().toUpperCase());
+      const normalized = code.trim().toUpperCase();
+      setPendingInviteCode(normalized);
       setActiveTab('sync');
+      void previewRoomByCode(normalized).then((preview) => {
+        if (preview) setPendingRoomPreview(preview);
+      });
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
     }
   }, []);
 
-  // Detect #share=... one-way clickable share link on mount & hashchange
+  // Detect #share=... or #squad=... clickable links on mount & hashchange
   useEffect(() => {
     const checkHash = async () => {
+      const squadResult = await parseSquadSnapshotHash(window.location.hash);
+      if (squadResult) {
+        if (!squadResult.ok) {
+          notify(squadResult.error);
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+          return;
+        }
+        setIncomingSquad({ friends: squadResult.friends, outings: squadResult.outings });
+        return;
+      }
       const result = await parseShareHash(window.location.hash);
       if (!result) return;
       if (!result.ok) {
@@ -149,6 +182,31 @@ export function App() {
       sub.subscription.unsubscribe();
     };
   }, [supabaseConfigTick]);
+
+  const refreshAccountData = useCallback(async () => {
+    if (!authUser) {
+      setProfile(null);
+      setMyRooms([]);
+      setPendingInvites([]);
+      return;
+    }
+    const [prof, rooms, invites] = await Promise.all([
+      getMyProfile(),
+      getMyRooms(),
+      getMyPendingInvites(),
+    ]);
+    setProfile(prof);
+    setMyRooms(rooms);
+    setPendingInvites(invites);
+    if (!activeRoom && !pendingInviteCode && rooms.length > 0) {
+      saveActiveRoom(rooms[0]);
+      setActiveRoom(rooms[0]);
+    }
+  }, [authUser, activeRoom, pendingInviteCode]);
+
+  useEffect(() => {
+    void refreshAccountData();
+  }, [authUser, supabaseConfigTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyRemoteState = useCallback((remote: PlateSplitState) => {
     isApplyingRemoteRef.current = true;
@@ -261,6 +319,9 @@ export function App() {
         friends: [...prev.friends, friend],
       };
     });
+    if (activeRoom && authUser && !friend.isMe && (friend.phone || friend.email)) {
+      void saveRoomInviteForFriend(activeRoom.id, friend);
+    }
   };
 
   const handleDeleteFriend = (friendId: string) => {
@@ -440,6 +501,38 @@ export function App() {
 
         {/* Scrollable main content */}
         <main className="flex-1 px-4 pb-24 pt-4 md:pb-6">
+          {pendingInvites.length > 0 && activeTab !== 'sync' && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-amber-950">
+                  Invite: {pendingInvites[0].roomName}
+                </p>
+                <p className="truncate text-[11px] text-amber-800">
+                  From {pendingInvites[0].inviterName} (matched your {pendingInvites[0].matchedBy})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const inv = pendingInvites[0];
+                  void acceptRoomInvite(inv.inviteId, profile?.displayName ?? '').then((res) => {
+                    if (res.ok) {
+                      setActiveRoom(res.room);
+                      if (res.state) applyRemoteState(res.state);
+                      void refreshAccountData();
+                      notify(`Joined & syncing "${res.room.name}"!`);
+                    } else {
+                      notify(res.error);
+                    }
+                  });
+                }}
+                className="shrink-0 rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-bold text-white"
+              >
+                Join &amp; Sync
+              </button>
+            </div>
+          )}
+
           {activeTab === 'outings' && !activeOuting && (
             <OutingsListView
               friends={state.friends}
@@ -491,6 +584,7 @@ export function App() {
             <SquadView
               friends={state.friends}
               outings={state.outings}
+              activeRoomId={activeRoom && authUser ? activeRoom.id : null}
               activeRoomCode={activeRoom && authUser ? activeRoom.inviteCode : null}
               inviteUrl={
                 activeRoom && authUser
@@ -499,6 +593,7 @@ export function App() {
               }
               currentUserEmail={authUser?.email}
               isSampleData={Boolean(state.isSampleData)}
+              onGoToSync={() => handleSelectTab('sync')}
               onSaveFriend={handleSaveFriend}
               onDeleteFriend={handleDeleteFriend}
               onCopyText={copyText}
@@ -510,12 +605,21 @@ export function App() {
             <SyncView
               state={state}
               user={authUser}
+              profile={profile}
+              myRooms={myRooms}
+              pendingInvites={pendingInvites}
+              pendingRoomPreview={pendingRoomPreview}
               activeRoom={activeRoom}
               pendingInviteCode={pendingInviteCode}
               syncStatus={syncStatus}
               onUserChange={setAuthUser}
+              onProfileChange={setProfile}
               onActiveRoomChange={setActiveRoom}
-              onClearPendingInviteCode={() => setPendingInviteCode('')}
+              onRefreshAccountData={refreshAccountData}
+              onClearPendingInviteCode={() => {
+                setPendingInviteCode('');
+                setPendingRoomPreview(null);
+              }}
               onApplyRemoteState={applyRemoteState}
               onCopyText={copyText}
               onNotify={notify}
@@ -597,6 +701,61 @@ export function App() {
                 className="min-h-[46px] flex-1 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800"
               >
                 Import to My PlateSplit
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalSheet>
+
+      {/* Incoming #squad= full squad snapshot modal */}
+      <ModalSheet
+        open={incomingSquad !== null}
+        onClose={() => {
+          setIncomingSquad(null);
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+        }}
+        title="Squad Snapshot Received"
+        subtitle="Preview this shared squad & bills before loading it onto your device."
+      >
+        {incomingSquad && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[#E6DFD5] bg-stone-50 p-3.5 text-sm">
+              <p className="font-bold text-stone-900">
+                {incomingSquad.friends.length} friends · {incomingSquad.outings.length} outing(s)
+              </p>
+              <p className="mt-1 text-xs text-stone-500">
+                {incomingSquad.friends.map((f) => f.name).join(', ')}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIncomingSquad(null);
+                  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+                }}
+                className="min-h-[46px] rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-semibold text-stone-700"
+              >
+                Ignore
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setState({
+                    version: 1,
+                    friends: incomingSquad.friends,
+                    outings: incomingSquad.outings,
+                    isSampleData: false,
+                  });
+                  setSelectedOutingId(null);
+                  setActiveTab('outings');
+                  setIncomingSquad(null);
+                  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+                  notify('Loaded shared squad & bills!');
+                }}
+                className="min-h-[46px] flex-1 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800"
+              >
+                Load Squad &amp; Bills
               </button>
             </div>
           </div>

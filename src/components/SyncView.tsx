@@ -9,40 +9,56 @@ import {
   LogOut,
   Mail,
   MessageCircle,
+  Phone,
   Plus,
   RefreshCw,
   Share2,
+  Sparkles,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import {
-  buildInviteMessage,
-  buildWhatsAppInviteUrl,
-  shareInviteViaSheet,
-} from '../services/contacts';
-import {
+  acceptRoomInvite,
   buildRoomInviteUrl,
   createSyncRoom,
   getSupabaseConfig,
   joinSyncRoomByCode,
   pullRoomState,
   saveActiveRoom,
+  saveRoomInviteForFriend,
   saveSupabaseConfig,
   sendMagicLinkSignIn,
   signOutSupabase,
+  upsertMyProfile,
+  verifyEmailOtpCode,
+  type PendingRoomInvite,
+  type RoomPreview,
   type SyncRoomInfo,
+  type UserProfile,
 } from '../services/supabaseSync';
+import {
+  buildInviteMessage,
+  buildWhatsAppInviteUrl,
+  shareInviteViaSheet,
+} from '../services/contacts';
 import { triggerBrowserPaymentNotification } from '../services/reminders';
 import type { PlateSplitState } from '../domain/types';
 
 interface SyncViewProps {
   state: PlateSplitState;
   user: User | null;
+  profile: UserProfile | null;
+  myRooms: SyncRoomInfo[];
+  pendingInvites: PendingRoomInvite[];
+  pendingRoomPreview: RoomPreview | null;
   activeRoom: SyncRoomInfo | null;
   pendingInviteCode: string;
   syncStatus: 'idle' | 'syncing' | 'live' | 'error';
   onUserChange: (user: User | null) => void;
+  onProfileChange: (profile: UserProfile | null) => void;
   onActiveRoomChange: (room: SyncRoomInfo | null) => void;
+  onRefreshAccountData: () => Promise<void>;
   onClearPendingInviteCode: () => void;
   onApplyRemoteState: (next: PlateSplitState) => void;
   onCopyText: (text: string, label: string) => void;
@@ -53,11 +69,17 @@ interface SyncViewProps {
 export function SyncView({
   state,
   user,
+  profile,
+  myRooms,
+  pendingInvites,
+  pendingRoomPreview,
   activeRoom,
   pendingInviteCode,
   syncStatus,
   onUserChange,
+  onProfileChange,
   onActiveRoomChange,
+  onRefreshAccountData,
   onClearPendingInviteCode,
   onApplyRemoteState,
   onCopyText,
@@ -75,7 +97,12 @@ export function SyncView({
   const [keyDraft, setKeyDraft] = useState(existingCfg?.anonKey ?? '');
 
   const [email, setEmail] = useState('');
-  const [displayName, setDisplayName] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+
+  const meFriend = state.friends.find((f) => f.isMe);
+  const [displayName, setDisplayName] = useState(profile?.displayName ?? meFriend?.name ?? '');
+  const [phoneInput, setPhoneInput] = useState(profile?.phoneDigits ?? meFriend?.phone ?? '');
   const [roomName, setRoomName] = useState('');
   const [inviteInput, setInviteInput] = useState(pendingInviteCode);
 
@@ -86,10 +113,13 @@ export function SyncView({
   );
 
   useEffect(() => {
-    if (pendingInviteCode) {
-      setInviteInput(pendingInviteCode);
-    }
+    if (pendingInviteCode) setInviteInput(pendingInviteCode);
   }, [pendingInviteCode]);
+
+  useEffect(() => {
+    if (profile?.displayName) setDisplayName(profile.displayName);
+    if (profile?.phoneDigits) setPhoneInput(profile.phoneDigits);
+  }, [profile?.displayName, profile?.phoneDigits]);
 
   const handleSaveConfig = () => {
     if (!urlDraft.trim() || !keyDraft.trim()) {
@@ -115,6 +145,23 @@ export function SyncView({
     setBusy(true);
     setFeedback(null);
     const res = await sendMagicLinkSignIn(email);
+    if (res.ok) setOtpSent(true);
+    setFeedback({ ok: res.ok, text: res.ok ? 'Check your email! Tap the sign-in link OR enter the 6-digit code below.' : res.message });
+    setBusy(false);
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || otpCode.trim().length < 6) return;
+    setBusy(true);
+    setFeedback(null);
+    const res = await verifyEmailOtpCode(email, otpCode);
+    if (res.ok && res.user) {
+      onUserChange(res.user);
+      setOtpCode('');
+      setOtpSent(false);
+      onNotify('Signed in!');
+    }
     setFeedback({ ok: res.ok, text: res.message });
     setBusy(false);
   };
@@ -123,8 +170,33 @@ export function SyncView({
     setBusy(true);
     await signOutSupabase();
     onUserChange(null);
+    onProfileChange(null);
     onActiveRoomChange(null);
     setFeedback({ ok: true, text: 'Signed out. Your local data is still safely saved on this device.' });
+    setBusy(false);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setFeedback(null);
+    const res = await upsertMyProfile({
+      displayName: displayName.trim() || user?.email?.split('@')[0] || 'Member',
+      phone: phoneInput.trim(),
+      dietaryTag: meFriend?.dietaryTag ?? 'veg',
+      upiId: meFriend?.upiId,
+    });
+    if (!res.ok) {
+      setFeedback({ ok: false, text: res.error });
+    } else {
+      onProfileChange(res.profile);
+      await onRefreshAccountData();
+      onNotify('Profile saved & checked invites!');
+      setFeedback({
+        ok: true,
+        text: 'Profile saved! Any friends who invited your email or phone number will now appear automatically below.',
+      });
+    }
     setBusy(false);
   };
 
@@ -132,16 +204,34 @@ export function SyncView({
     e.preventDefault();
     setBusy(true);
     setFeedback(null);
+    // Ensure profile exists before creating room so inviter name shows up nicely
+    if (!profile) {
+      const pRes = await upsertMyProfile({
+        displayName: displayName.trim() || user?.email?.split('@')[0] || 'Member',
+        phone: phoneInput.trim(),
+        dietaryTag: meFriend?.dietaryTag ?? 'veg',
+        upiId: meFriend?.upiId,
+      });
+      if (pRes.ok) onProfileChange(pRes.profile);
+    }
+
     const res = await createSyncRoom(roomName || 'My Squad', displayName, state);
     if (!res.ok) {
       setFeedback({ ok: false, text: res.error });
     } else {
+      // Automatically register pending invites for every friend who already has a phone/email saved!
+      await Promise.all(
+        state.friends
+          .filter((f) => !f.isMe && (f.phone || f.email))
+          .map((f) => saveRoomInviteForFriend(res.room.id, f)),
+      );
       onActiveRoomChange(res.room);
       setRoomName('');
-      onNotify(`Room "${res.room.name}" created!`);
+      await onRefreshAccountData();
+      onNotify(`Live room "${res.room.name}" ready!`);
       setFeedback({
         ok: true,
-        text: `Room ready! Share code ${res.room.inviteCode} or the invite link with your friends.`,
+        text: `Live sync ON! Your friends with saved phone/email are auto-invited, or share code ${res.room.inviteCode} on WhatsApp.`,
       });
     }
     setBusy(false);
@@ -153,18 +243,43 @@ export function SyncView({
     if (!cleaned) return;
     setBusy(true);
     setFeedback(null);
-    const res = await joinSyncRoomByCode(cleaned, displayName);
+    const res = await joinSyncRoomByCode(cleaned, displayName || profile?.displayName || '');
     if (!res.ok) {
       setFeedback({ ok: false, text: res.error });
     } else {
       onActiveRoomChange(res.room);
       onClearPendingInviteCode();
-      if (res.state) {
-        onApplyRemoteState(res.state);
-      }
+      if (res.state) onApplyRemoteState(res.state);
+      await onRefreshAccountData();
       onNotify(`Joined "${res.room.name}"`);
-      setFeedback({ ok: true, text: `Joined room "${res.room.name}" — live updates are now active.` });
+      setFeedback({ ok: true, text: `Joined "${res.room.name}" — bills now sync live across devices.` });
     }
+    setBusy(false);
+  };
+
+  const handleAcceptInvite = async (invite: PendingRoomInvite) => {
+    setBusy(true);
+    setFeedback(null);
+    const res = await acceptRoomInvite(invite.inviteId, displayName || profile?.displayName || '');
+    if (!res.ok) {
+      setFeedback({ ok: false, text: res.error });
+    } else {
+      onActiveRoomChange(res.room);
+      if (res.state) onApplyRemoteState(res.state);
+      await onRefreshAccountData();
+      onNotify(`Joined "${res.room.name}"!`);
+      setFeedback({ ok: true, text: `Connected to "${res.room.name}"! Bills now sync live.` });
+    }
+    setBusy(false);
+  };
+
+  const handleSwitchRoom = async (room: SyncRoomInfo) => {
+    setBusy(true);
+    saveActiveRoom(room);
+    onActiveRoomChange(room);
+    const remote = await pullRoomState(room.id);
+    if (remote) onApplyRemoteState(remote);
+    onNotify(`Switched to "${room.name}"`);
     setBusy(false);
   };
 
@@ -184,7 +299,7 @@ export function SyncView({
   const handleLeaveRoom = () => {
     saveActiveRoom(null);
     onActiveRoomChange(null);
-    onNotify('Left live room (local copy kept)');
+    onNotify('Disconnected from room (local copy kept)');
   };
 
   const handleTestNotification = async () => {
@@ -244,7 +359,7 @@ export function SyncView({
                   : configured
                     ? user
                       ? `Signed in as ${user.email}`
-                      : 'Sign in with email magic link to sync rooms'
+                      : 'Sign in once with your email so friends auto-match & sync live'
                     : 'Connect a free Supabase project for live sync, login, cloud photos & no-key AI OCR.'}
               </p>
             </div>
@@ -263,8 +378,18 @@ export function SyncView({
         </div>
 
         {pendingInviteCode && !activeRoom && (
-          <div className="mt-3 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900">
-            Invite link detected: room code <span className="font-mono font-bold">{pendingInviteCode}</span>. Sign in below to join!
+          <div className="mt-3 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2.5 text-xs font-semibold text-teal-900">
+            {pendingRoomPreview ? (
+              <>
+                You&apos;re invited to <strong>{pendingRoomPreview.name}</strong> ({pendingRoomPreview.memberCount}{' '}
+                {pendingRoomPreview.memberCount === 1 ? 'member' : 'members'}) — code{' '}
+                <span className="font-mono font-bold">{pendingInviteCode}</span>. Sign in below to sync live!
+              </>
+            ) : (
+              <>
+                Invite link detected: room code <span className="font-mono font-bold">{pendingInviteCode}</span>. Sign in below to join &amp; sync!
+              </>
+            )}
           </div>
         )}
       </div>
@@ -275,40 +400,30 @@ export function SyncView({
           <div>
             <h3 className="text-sm font-bold text-teal-950">Connect Your Free Supabase Project</h3>
             <p className="mt-1 text-xs leading-relaxed text-teal-900/80">
-              Free tier needs no credit card (500 MB DB, 50,000 MAU). Run the SQL file{' '}
+              Free tier needs no credit card (500 MB DB, 50,000 MAU). Run{' '}
               <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[10px] text-teal-950 dark:bg-[#151a18] dark:text-teal-200">
                 supabase/migrations/20261227_platesplit_init.sql
               </code>{' '}
-              in your project&apos;s SQL Editor, then paste your URL &amp; Publishable Key below.
+              in SQL Editor, then paste your URL &amp; Publishable Key below.
             </p>
           </div>
           <div className="space-y-2">
-            <div>
-              <label htmlFor="sb-url" className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-teal-900">
-                Supabase Project URL
-              </label>
-              <input
-                id="sb-url"
-                type="url"
-                value={urlDraft}
-                onChange={(e) => setUrlDraft(e.target.value)}
-                placeholder="https://your-project.supabase.co"
-                className="w-full rounded-xl border border-teal-300 bg-white px-3 py-2 text-xs font-mono text-stone-900 focus:border-teal-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="sb-key" className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-teal-900">
-                Publishable / Anon Key
-              </label>
-              <input
-                id="sb-key"
-                type="password"
-                value={keyDraft}
-                onChange={(e) => setKeyDraft(e.target.value)}
-                placeholder="sb_publishable_... or eyJ..."
-                className="w-full rounded-xl border border-teal-300 bg-white px-3 py-2 text-xs font-mono text-stone-900 focus:border-teal-600 focus:outline-none"
-              />
-            </div>
+            <input
+              id="sb-url"
+              type="url"
+              value={urlDraft}
+              onChange={(e) => setUrlDraft(e.target.value)}
+              placeholder="https://your-project.supabase.co"
+              className="w-full rounded-xl border border-teal-300 bg-white px-3 py-2 text-xs font-mono text-stone-900 focus:border-teal-600 focus:outline-none"
+            />
+            <input
+              id="sb-key"
+              type="password"
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+              placeholder="sb_publishable_... or eyJ..."
+              className="w-full rounded-xl border border-teal-300 bg-white px-3 py-2 text-xs font-mono text-stone-900 focus:border-teal-600 focus:outline-none"
+            />
           </div>
           <div className="flex gap-2">
             <button
@@ -342,10 +457,10 @@ export function SyncView({
         <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
           <div className="flex items-center gap-2">
             <Mail className="h-4 w-4 text-teal-700" />
-            <h3 className="text-sm font-bold text-stone-900">Sign In (Email Magic Link)</h3>
+            <h3 className="text-sm font-bold text-stone-900">Sign In (Free Email Login)</h3>
           </div>
           <p className="mt-1 text-xs text-stone-500">
-            No password needed. We send a one-tap login link to your email so only room members can view or edit your squad bills.
+            No password, no SMS cost. We send a one-tap link or 6-digit code so your squad bills sync securely across all phones.
           </p>
           <form onSubmit={(e) => void handleMagicLink(e)} className="mt-3 space-y-2.5">
             <input
@@ -362,18 +477,38 @@ export function SyncView({
               className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-              Send Magic Link
+              {otpSent ? 'Resend Sign-In Email' : 'Send Sign-In Link / Code'}
             </button>
           </form>
+
+          {otpSent && (
+            <form onSubmit={(e) => void handleVerifyOtp(e)} className="mt-3 flex gap-2 border-t border-stone-100 pt-3">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 8))}
+                placeholder="6-digit code (optional)"
+                className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 font-mono text-sm font-bold tracking-widest text-stone-900 focus:border-teal-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={busy || otpCode.trim().length < 6}
+                className="min-h-[40px] shrink-0 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white disabled:opacity-50"
+              >
+                Verify
+              </button>
+            </form>
+          )}
         </section>
       )}
 
-      {/* Signed-in Account + Rooms */}
+      {/* Signed-in Account + Profile matching + Pending Invites + Rooms */}
       {configured && user && (
         <>
           <section className="flex items-center justify-between gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-4 py-3 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
             <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">Account</p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">Signed in</p>
               <p className="truncate text-sm font-bold text-stone-900">{user.email}</p>
             </div>
             <button
@@ -387,12 +522,85 @@ export function SyncView({
             </button>
           </section>
 
+          {/* Auto-matched pending invites by phone or email */}
+          {pendingInvites.length > 0 && (
+            <section className="space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-amber-700" />
+                <h3 className="text-sm font-bold text-amber-950">
+                  {pendingInvites.length} Squad Invite{pendingInvites.length === 1 ? '' : 's'} Found!
+                </h3>
+              </div>
+              {pendingInvites.map((inv) => (
+                <div
+                  key={inv.inviteId}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-stone-900">{inv.roomName}</p>
+                    <p className="text-[11px] text-stone-500">
+                      From {inv.inviterName} · matched your {inv.matchedBy}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAcceptInvite(inv)}
+                    className="shrink-0 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white hover:bg-teal-800"
+                  >
+                    Join &amp; Sync
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {/* Splitwise-style profile matching card (Name + Phone) */}
+          <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+            <div className="flex items-center gap-2">
+              <UserCheck className="h-4 w-4 text-teal-700" />
+              <h3 className="text-sm font-bold text-stone-900">Your Contact Profile</h3>
+            </div>
+            <p className="mt-0.5 text-xs text-stone-500">
+              Save your phone number so friends who added your number in their Squad connect to you automatically.
+            </p>
+            <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-3 space-y-2.5">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Your Name"
+                  className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3 py-2 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                />
+                <div className="relative flex items-center">
+                  <Phone className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-stone-400" />
+                  <input
+                    type="tel"
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="Your Phone (+91...)"
+                    className="w-full rounded-xl border border-[#DFD7CC] bg-white py-2 pl-8 pr-3 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserCheck className="h-3.5 w-3.5" />}
+                Save Profile &amp; Check Invites
+              </button>
+            </form>
+          </section>
+
           {activeRoom ? (
             <section className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                    Active Invite Code
+                    Active Live Room · {activeRoom.name}
                   </p>
                   <p className="font-mono text-2xl font-extrabold tracking-widest text-emerald-950">
                     {activeRoom.inviteCode}
@@ -467,32 +675,40 @@ export function SyncView({
                 onClick={handleLeaveRoom}
                 className="w-full rounded-xl border border-red-200 bg-white py-2 text-xs font-bold text-red-700 hover:bg-red-50"
               >
-                Leave Room (Keep Local Copy)
+                Disconnect Room (Keep Local Copy)
               </button>
             </section>
           ) : (
             <div className="space-y-3">
-              <div className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-                <label htmlFor="sync-display-name" className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                  Your Display Name
-                </label>
-                <input
-                  id="sync-display-name"
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="e.g. Nishtha"
-                  className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3 py-2 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
+              {myRooms.length > 0 && (
+                <section className="space-y-2 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+                  <h3 className="text-sm font-bold text-stone-900">Your Existing Rooms</h3>
+                  {myRooms.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => void handleSwitchRoom(r)}
+                      className="flex w-full items-center justify-between rounded-xl border border-[#E6DFD5] bg-stone-50 px-3 py-2.5 text-left hover:bg-stone-100"
+                    >
+                      <div>
+                        <p className="text-sm font-bold text-stone-900">{r.name}</p>
+                        <p className="text-[11px] text-stone-500">
+                          Code {r.inviteCode} · {r.memberCount ?? 1} member(s)
+                        </p>
+                      </div>
+                      <span className="text-xs font-bold text-teal-700">Open →</span>
+                    </button>
+                  ))}
+                </section>
+              )}
 
               <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
                 <div className="flex items-center gap-2">
                   <Plus className="h-4 w-4 text-teal-700" />
-                  <h3 className="text-sm font-bold text-stone-900">Create Shared Squad Room</h3>
+                  <h3 className="text-sm font-bold text-stone-900">Start Live Sync for This Squad</h3>
                 </div>
                 <p className="mt-0.5 text-xs text-stone-500">
-                  Uploads your current squad &amp; outings to a private room with an invite link.
+                  Uploads your current friends &amp; outings to a private room and auto-invites friends who have a saved phone or email.
                 </p>
                 <form onSubmit={(e) => void handleCreateRoom(e)} className="mt-3 flex gap-2">
                   <input
@@ -507,7 +723,7 @@ export function SyncView({
                     disabled={busy}
                     className="min-h-[42px] shrink-0 rounded-xl bg-teal-700 px-4 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
                   >
-                    Create
+                    Turn On
                   </button>
                 </form>
               </section>

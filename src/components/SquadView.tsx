@@ -1,8 +1,11 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
+  Cloud,
   Contact,
   Copy,
   CreditCard,
+  Mail,
   MessageCircle,
   MessageSquare,
   Pencil,
@@ -12,8 +15,10 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { createId } from '../domain/id';
+import { buildFullSquadShareUrl } from '../domain/shareLink';
 import type { DietaryTag, Friend, Outing } from '../domain/types';
 import {
+  buildEmailInviteUrl,
   buildInviteMessage,
   buildSmsInviteUrl,
   buildWhatsAppInviteUrl,
@@ -21,16 +26,19 @@ import {
   pickContactsFromDevice,
   shareInviteViaSheet,
 } from '../services/contacts';
+import { saveRoomInviteForFriend } from '../services/supabaseSync';
 import { AvatarBadge, DietDot } from './DietBadge';
 import { ModalSheet } from './ModalSheet';
 
 interface SquadViewProps {
   friends: Friend[];
   outings: Outing[];
+  activeRoomId?: string | null;
   activeRoomCode?: string | null;
   inviteUrl: string;
   currentUserEmail?: string;
   isSampleData?: boolean;
+  onGoToSync: () => void;
   onSaveFriend: (friend: Friend) => void;
   onDeleteFriend: (friendId: string) => void;
   onCopyText: (text: string, label: string) => void;
@@ -40,10 +48,12 @@ interface SquadViewProps {
 export function SquadView({
   friends,
   outings,
+  activeRoomId = null,
   activeRoomCode = null,
   inviteUrl,
   currentUserEmail,
   isSampleData = false,
+  onGoToSync,
   onSaveFriend,
   onDeleteFriend,
   onCopyText,
@@ -60,6 +70,7 @@ export function SquadView({
   const [error, setError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [inviteFriend, setInviteFriend] = useState<Friend | null>(null);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
 
   const contactsSupported = isContactPickerSupported();
   const hasMe = friends.some((f) => f.isMe);
@@ -178,6 +189,39 @@ export function SquadView({
         o.cabExpenses.some((c) => c.attendeeIds.includes(friendId) || c.payerId === friendId),
     ).length;
 
+  const openInviteModal = (friend: Friend) => {
+    setInviteFriend(friend);
+    if (activeRoomId && (friend.phone || friend.email)) {
+      void saveRoomInviteForFriend(activeRoomId, friend).then((ok) => {
+        if (ok) onNotify(`Registered auto-invite for ${friend.name}`);
+      });
+    }
+  };
+
+  const handleSendSnapshot = async (target: 'whatsapp' | 'copy' | 'share', friend?: Friend) => {
+    setSnapshotBusy(true);
+    try {
+      const url = await buildFullSquadShareUrl(friends, outings);
+      const greeting = friend ? `Hey ${friend.name}! ` : 'Hey! ';
+      const msg = `${greeting}Here is our PlateSplit squad & bills so far:\n${url}\n\nTip: Sign in on the Sync tab to keep edits synced live across both phones!`;
+      if (target === 'whatsapp') {
+        window.open(buildWhatsAppInviteUrl(msg, friend?.phone), '_blank', 'noopener,noreferrer');
+        onNotify('Opening WhatsApp with your squad snapshot');
+      } else if (target === 'share') {
+        const res = await shareInviteViaSheet({
+          title: 'PlateSplit Squad Snapshot',
+          text: msg,
+          url,
+        });
+        if (res === 'unsupported') onCopyText(url, 'Squad snapshot link copied!');
+      } else {
+        onCopyText(url, 'Squad snapshot link copied!');
+      }
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
   const inviteMsg = inviteFriend
     ? buildInviteMessage({
         friendName: inviteFriend.name,
@@ -249,8 +293,14 @@ export function SquadView({
           <button
             type="button"
             onClick={() => {
+              if (!activeRoomCode) {
+                const target = friends.find((f) => !f.isMe) ?? null;
+                if (target) setInviteFriend(target);
+                else onGoToSync();
+                return;
+              }
               const msg = buildInviteMessage({
-                roomCode: activeRoomCode ?? undefined,
+                roomCode: activeRoomCode,
                 inviteUrl,
               });
               void shareInviteViaSheet({
@@ -258,13 +308,13 @@ export function SquadView({
                 text: msg,
                 url: inviteUrl,
               }).then((r) => {
-                if (r === 'unsupported') onCopyText(inviteUrl, 'App invite link copied!');
+                if (r === 'unsupported') onCopyText(inviteUrl, 'Room invite link copied!');
               });
             }}
             className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-900 transition hover:bg-teal-100"
           >
             <Share2 className="h-3.5 w-3.5" />
-            {activeRoomCode ? 'Invite to Room' : 'Share App Link'}
+            {activeRoomCode ? 'Invite to Room' : 'Sync & Share'}
           </button>
         </div>
       </div>
@@ -353,7 +403,7 @@ export function SquadView({
                     {!friend.isMe && (
                       <button
                         type="button"
-                        onClick={() => setInviteFriend(friend)}
+                        onClick={() => openInviteModal(friend)}
                         aria-label={`Invite ${friend.name}`}
                         className="flex h-8 items-center gap-1 rounded-lg bg-emerald-50 px-2 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-100"
                       >
@@ -552,12 +602,18 @@ export function SquadView({
         title={inviteFriend ? `Invite ${inviteFriend.name}` : 'Invite Friend'}
         subtitle={
           activeRoomCode
-            ? `Sends your live room link (code ${activeRoomCode}) so bills stay synced.`
-            : 'Sends your PlateSplit install link so they can add it to their home screen.'
+            ? `Live room ${activeRoomCode} — auto-matches ${inviteFriend?.phone || inviteFriend?.email ? 'their phone/email' : 'anyone with this link'}.`
+            : 'Turn on Live Sync first so edits update on both phones.'
         }
       >
-        {inviteFriend && (
+        {inviteFriend && activeRoomCode && (
           <div className="space-y-2.5">
+            {(inviteFriend.phone || inviteFriend.email) && (
+              <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-900">
+                Auto-invite saved for{' '}
+                <strong>{inviteFriend.phone || inviteFriend.email}</strong> — when they sign in with it, PlateSplit connects them automatically!
+              </p>
+            )}
             <a
               href={buildWhatsAppInviteUrl(inviteMsg, inviteFriend.phone)}
               target="_blank"
@@ -566,22 +622,37 @@ export function SquadView({
               className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
             >
               <MessageCircle className="h-4 w-4" />
-              Send on WhatsApp {inviteFriend.phone ? `(${inviteFriend.phone})` : ''}
+              Send Live Invite on WhatsApp {inviteFriend.phone ? `(${inviteFriend.phone})` : ''}
             </a>
 
             <a
               href={buildSmsInviteUrl(inviteMsg, inviteFriend.phone)}
               onClick={() => onNotify('Opening SMS invite')}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-bold text-stone-800 transition hover:bg-stone-50"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-bold text-stone-800 transition hover:bg-stone-50"
             >
               <MessageSquare className="h-4 w-4 text-teal-700" />
               Send via SMS
             </a>
 
+            {inviteFriend.email && (
+              <a
+                href={buildEmailInviteUrl(
+                  inviteFriend.email,
+                  `Join my PlateSplit squad (Code ${activeRoomCode})`,
+                  inviteMsg,
+                )}
+                onClick={() => onNotify('Opening Email invite')}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-bold text-stone-800 transition hover:bg-stone-50"
+              >
+                <Mail className="h-4 w-4 text-teal-700" />
+                Send via Email ({inviteFriend.email})
+              </a>
+            )}
+
             <button
               type="button"
               onClick={() => void handleNativeShare(inviteFriend)}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
             >
               <Share2 className="h-4 w-4" />
               Share via Apps / Contacts
@@ -589,12 +660,59 @@ export function SquadView({
 
             <button
               type="button"
-              onClick={() => onCopyText(inviteUrl, 'Invite link copied!')}
-              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 px-4 text-xs font-bold text-stone-700 hover:bg-stone-100"
+              onClick={() => onCopyText(inviteUrl, 'Room invite link copied!')}
+              className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 px-4 text-xs font-bold text-stone-700 hover:bg-stone-100"
             >
               <Copy className="h-3.5 w-3.5" />
-              Copy Invite Link
+              Copy Live Invite Link
             </button>
+          </div>
+        )}
+
+        {inviteFriend && !activeRoomCode && (
+          <div className="space-y-3">
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-950">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <span>
+                <strong>Live Sync is OFF right now.</strong> Without signing in first, your friend won&apos;t see live updates — pick one option below:
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setInviteFriend(null);
+                onGoToSync();
+              }}
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800"
+            >
+              <Cloud className="h-4 w-4" />
+              Turn On Live Sync (Best — like Splitwise)
+            </button>
+
+            <div className="border-t border-stone-100 pt-2.5 space-y-2">
+              <p className="text-[11px] font-semibold text-stone-500">
+                Or send a one-time snapshot link carrying your current squad &amp; bills:
+              </p>
+              <button
+                type="button"
+                disabled={snapshotBusy}
+                onClick={() => void handleSendSnapshot('whatsapp', inviteFriend)}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                <MessageCircle className="h-4 w-4" />
+                {snapshotBusy ? 'Packing link…' : 'Send Squad Snapshot on WhatsApp'}
+              </button>
+              <button
+                type="button"
+                disabled={snapshotBusy}
+                onClick={() => void handleSendSnapshot('copy', inviteFriend)}
+                className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 px-4 text-xs font-bold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy Squad Snapshot Link
+              </button>
+            </div>
           </div>
         )}
       </ModalSheet>

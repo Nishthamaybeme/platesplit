@@ -29,6 +29,21 @@ export function normalizePhoneDigits(phone?: string): string {
   return phone.replace(/[^\d]/g, '');
 }
 
+/**
+ * Normalizes a phone number to its matching key (last 10 digits when >= 10 digits)
+ * so "+91 98765-43210", "09876543210", and "9876543210" all match identically.
+ */
+export function normalizePhoneMatchKey(phone?: string): string {
+  const digits = normalizePhoneDigits(phone);
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits.length >= 7 ? digits : '';
+}
+
+export function buildEmailInviteUrl(email: string, subject: string, body: string): string {
+  const params = new URLSearchParams({ subject, body });
+  return `mailto:${encodeURIComponent(email.trim())}?${params.toString()}`;
+}
+
 export async function pickContactsFromDevice(): Promise<
   { ok: true; contacts: PickedContact[] } | { ok: false; message: string }
 > {

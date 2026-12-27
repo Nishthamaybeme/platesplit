@@ -95,6 +95,47 @@ export async function buildOutingShareUrl(
   return `${origin}#share=${prefix}${data}`;
 }
 
+/**
+ * Encodes an entire squad + outings snapshot into a #squad= URL so even before
+ * signing in, friends opening a WhatsApp link immediately see your REAL group
+ * instead of sample data.
+ */
+export async function buildFullSquadShareUrl(
+  friends: Friend[],
+  outings: Outing[],
+  baseUrl?: string,
+): Promise<string> {
+  const json = JSON.stringify({
+    app: 'PlateSplit',
+    version: 1,
+    data: { friends, outings },
+  });
+  const { data, compressed } = await compressString(json);
+  const prefix = compressed ? 'z1.' : 'r1.';
+  const origin =
+    baseUrl ??
+    (typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://nishthamaybeme.github.io/platesplit/');
+  return `${origin}#squad=${prefix}${data}`;
+}
+
+export async function parseSquadSnapshotHash(
+  hash: string,
+): Promise<{ ok: true; friends: Friend[]; outings: Outing[] } | { ok: false; error: string } | null> {
+  if (!hash || !hash.includes('#squad=')) return null;
+  const match = hash.match(/#squad=([zr]1)\.([A-Za-z0-9\-_]+)/);
+  if (!match) return { ok: false, error: 'Squad share link format is invalid or incomplete.' };
+  try {
+    const json = await decompressToString(match[2], match[1] === 'z1');
+    const validated = parseAndValidateBackupJson(json);
+    if (!validated.ok) return { ok: false, error: validated.error };
+    return { ok: true, friends: validated.state.friends, outings: validated.state.outings };
+  } catch {
+    return { ok: false, error: 'Could not decode this squad link. It may have been cut off.' };
+  }
+}
+
 export async function parseShareHash(
   hash: string,
 ): Promise<{ ok: true; payload: SharedOutingPayload } | { ok: false; error: string } | null> {
