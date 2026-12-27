@@ -55,9 +55,9 @@ export function useTheme() {
     return () => mq.removeEventListener('change', onChange);
   }, [mode]);
 
-  const cycleMode = () => {
-    setMode((prev) => (prev === 'system' ? 'dark' : prev === 'dark' ? 'light' : 'system'));
+  const toggleDarkLight = () => {
+    setMode(isDark ? 'light' : 'dark');
   };
 
-  return { mode, setMode, isDark, cycleMode };
+  return { mode, setMode, isDark, toggleDarkLight };
 }

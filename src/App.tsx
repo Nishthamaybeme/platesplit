@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Monitor, Moon, Sun } from 'lucide-react';
+import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import { calculateCumulativeBalances } from './domain/balances';
 import { createEmptyState, createSampleState } from './domain/sampleData';
 import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
@@ -254,17 +254,15 @@ export function App() {
 
           <button
             type="button"
-            onClick={theme.cycleMode}
-            aria-label={`Theme: ${theme.mode}. Tap to switch`}
-            title={`Theme: ${theme.mode === 'system' ? 'Auto (System)' : theme.mode === 'dark' ? 'Dark' : 'Light'}`}
+            onClick={theme.toggleDarkLight}
+            aria-label={theme.isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={theme.isDark ? 'Switch to light mode' : 'Switch to dark mode'}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E6DFD5] bg-white text-stone-600 transition hover:bg-stone-50 hover:text-stone-900"
           >
-            {theme.mode === 'system' ? (
-              <Monitor className="h-4 w-4" />
-            ) : theme.mode === 'dark' ? (
-              <Moon className="h-4 w-4" />
-            ) : (
+            {theme.isDark ? (
               <Sun className="h-4 w-4" />
+            ) : (
+              <Moon className="h-4 w-4" />
             )}
           </button>
         </header>
