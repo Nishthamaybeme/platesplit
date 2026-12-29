@@ -191,9 +191,32 @@ export async function signInAnonymouslyForPhoneSync(): Promise<
   return { ok: true, user: data.user };
 }
 
+export async function isGoogleProviderEnabled(): Promise<boolean> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return false;
+  try {
+    const res = await fetch(`${cfg.url}/auth/v1/settings`, {
+      headers: { apikey: cfg.anonKey },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { external?: { google?: boolean } };
+    return Boolean(data.external?.google);
+  } catch {
+    return false;
+  }
+}
+
 export async function signInWithGoogleOAuth(): Promise<{ ok: boolean; message: string }> {
   const client = getSupabaseClient();
   if (!client) return { ok: false, message: 'Supabase not configured.' };
+  const enabled = await isGoogleProviderEnabled();
+  if (!enabled) {
+    return {
+      ok: false,
+      message:
+        'Google Sign-In is not turned on in Supabase yet. Enable it under Authentication → Providers → Google, or use Password / Magic Link below.',
+    };
+  }
   const redirectTo = `${window.location.origin}${window.location.pathname}`;
   const { error } = await client.auth.signInWithOAuth({
     provider: 'google',
