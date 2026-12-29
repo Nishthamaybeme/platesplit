@@ -3,6 +3,7 @@ import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import { calculateCumulativeBalances } from './domain/balances';
 import { formatMoney, type CurrencyCode } from './domain/currency';
+import { mergeRoomMembersIntoFriends, type ConnectedRoomMember } from './domain/roomSync';
 import { createEmptyState, createMeFriend, createSampleState } from './domain/sampleData';
 import {
   parseShareHash,
@@ -18,6 +19,7 @@ import {
   getMyPendingInvites,
   getMyProfile,
   getMyRooms,
+  getRoomMembers,
   getSavedActiveRoom,
   getSupabaseClient,
   isGoogleProviderEnabled,
@@ -92,10 +94,13 @@ export function App() {
   const [pendingInvites, setPendingInvites] = useState<PendingRoomInvite[]>([]);
   const [pendingRoomPreview, setPendingRoomPreview] = useState<RoomPreview | null>(null);
   const [activeRoom, setActiveRoom] = useState<SyncRoomInfo | null>(() => getSavedActiveRoom());
+  const [roomMembers, setRoomMembers] = useState<ConnectedRoomMember[]>([]);
   const [pendingInviteCode, setPendingInviteCode] = useState('');
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'live' | 'error'>('idle');
   const [showGooglePrompt, setShowGooglePrompt] = useState(false);
   const isApplyingRemoteRef = useRef(false);
+  const hydratedRoomIdRef = useRef<string | null>(null);
+  const latestMembersRef = useRef<ConnectedRoomMember[]>([]);
   const pushTimerRef = useRef<number | null>(null);
 
   const defaultCurrency: CurrencyCode = state.defaultCurrency ?? 'INR';
@@ -287,46 +292,129 @@ export function App() {
     void refreshAccountData();
   }, [authUser, supabaseConfigTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const applyRemoteState = useCallback((remote: PlateSplitState) => {
-    isApplyingRemoteRef.current = true;
-    setState({ ...remote, isSampleData: false });
-    window.setTimeout(() => {
-      isApplyingRemoteRef.current = false;
-    }, 300);
-  }, []);
+  const applyRemoteState = useCallback(
+    (remote: PlateSplitState, membersOverride?: ConnectedRoomMember[]) => {
+      isApplyingRemoteRef.current = true;
+      const members = membersOverride ?? latestMembersRef.current;
+      const nextFriends =
+        authUser && members.length > 0
+          ? mergeRoomMembersIntoFriends(remote.friends, members, authUser.id).friends
+          : remote.friends;
+      setState({ ...remote, friends: nextFriends, isSampleData: false });
+      window.setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 350);
+    },
+    [authUser],
+  );
 
-  // Subscribe to active room live updates
+  // Subscribe to active room live updates (BOTH room_state AND room_members!)
   useEffect(() => {
     if (!activeRoom || !authUser) {
+      hydratedRoomIdRef.current = null;
+      latestMembersRef.current = [];
+      setRoomMembers([]);
       setSyncStatus('idle');
       return undefined;
     }
     let cancelled = false;
+    // Block debounced push until initial pull + members merge finishes for THIS room.
+    hydratedRoomIdRef.current = null;
+    if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
     setSyncStatus('syncing');
 
-    void pullRoomState(activeRoom.id).then((remote) => {
-      if (cancelled) return;
-      if (remote) applyRemoteState(remote);
-      setSyncStatus('live');
-    });
+    const syncMembers = async (announceNew: boolean) => {
+      const prevIds = new Set(latestMembersRef.current.map((m) => m.userId));
+      const members = await getRoomMembers(activeRoom.id);
+      if (cancelled) return members;
+      latestMembersRef.current = members;
+      setRoomMembers(members);
 
-    const unsub = subscribeToRoomState(activeRoom.id, (remote) => {
-      if (cancelled) return;
-      applyRemoteState(remote);
-      setSyncStatus('live');
-    });
+      if (announceNew && prevIds.size > 0) {
+        const newcomers = members.filter((m) => !prevIds.has(m.userId) && m.userId !== authUser.id);
+        if (newcomers.length > 0) {
+          notify(`${newcomers.map((m) => m.displayName).join(', ')} joined your group!`);
+        }
+      }
+
+      isApplyingRemoteRef.current = true;
+      setState((prev) => {
+        const merged = mergeRoomMembersIntoFriends(prev.friends, members, authUser.id);
+        if (!merged.changed) return prev;
+        return { ...prev, isSampleData: false, friends: merged.friends };
+      });
+      window.setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 350);
+      return members;
+    };
+
+    void Promise.all([pullRoomState(activeRoom.id), getRoomMembers(activeRoom.id)]).then(
+      ([remote, members]) => {
+        if (cancelled) return;
+        latestMembersRef.current = members;
+        setRoomMembers(members);
+
+        isApplyingRemoteRef.current = true;
+        if (remote) {
+          const merged = mergeRoomMembersIntoFriends(remote.friends, members, authUser.id);
+          setState({ ...remote, friends: merged.friends, isSampleData: false });
+          if (merged.changed) {
+            void pushRoomState(activeRoom.id, { ...remote, friends: merged.friends, isSampleData: false });
+          }
+        } else {
+          setState((prev) => {
+            const merged = mergeRoomMembersIntoFriends(prev.friends, members, authUser.id);
+            return { ...prev, friends: merged.friends, isSampleData: false };
+          });
+        }
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 400);
+
+        hydratedRoomIdRef.current = activeRoom.id;
+        setSyncStatus('live');
+      },
+    );
+
+    const unsub = subscribeToRoomState(
+      activeRoom.id,
+      (remote, updatedBy) => {
+        if (cancelled) return;
+        // Ignore echoes of our own writes so local rapid edits never jitter
+        if (updatedBy && updatedBy === authUser.id) {
+          setSyncStatus('live');
+          return;
+        }
+        applyRemoteState(remote);
+        setSyncStatus('live');
+      },
+      () => {
+        if (cancelled) return;
+        void syncMembers(true);
+      },
+    );
 
     return () => {
       cancelled = true;
+      hydratedRoomIdRef.current = null;
       unsub();
     };
-  }, [activeRoom, authUser, applyRemoteState, supabaseConfigTick]);
+  }, [activeRoom, authUser, applyRemoteState, supabaseConfigTick, notify]);
 
-  // Debounced push of local edits when connected to an active room
+  // Debounced push of local edits when connected & hydrated for the active room
   useEffect(() => {
-    if (!activeRoom || !authUser || isApplyingRemoteRef.current) return undefined;
+    if (
+      !activeRoom ||
+      !authUser ||
+      isApplyingRemoteRef.current ||
+      hydratedRoomIdRef.current !== activeRoom.id
+    ) {
+      return undefined;
+    }
     if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
     pushTimerRef.current = window.setTimeout(() => {
+      if (hydratedRoomIdRef.current !== activeRoom.id) return;
       setSyncStatus('syncing');
       void pushRoomState(activeRoom.id, state).then((ok) => {
         setSyncStatus(ok ? 'live' : 'error');
@@ -689,11 +777,26 @@ export function App() {
               pendingInvites={pendingInvites}
               pendingRoomPreview={pendingRoomPreview}
               activeRoom={activeRoom}
+              roomMembers={roomMembers}
               pendingInviteCode={pendingInviteCode}
               syncStatus={syncStatus}
               onUserChange={setAuthUser}
               onProfileChange={setProfile}
               onActiveRoomChange={setActiveRoom}
+              onRoomMembersChange={(members) => {
+                latestMembersRef.current = members;
+                setRoomMembers(members);
+                if (authUser) {
+                  isApplyingRemoteRef.current = true;
+                  setState((prev) => {
+                    const merged = mergeRoomMembersIntoFriends(prev.friends, members, authUser.id);
+                    return merged.changed ? { ...prev, isSampleData: false, friends: merged.friends } : prev;
+                  });
+                  window.setTimeout(() => {
+                    isApplyingRemoteRef.current = false;
+                  }, 350);
+                }
+              }}
               onRefreshAccountData={refreshAccountData}
               onClearPendingInviteCode={() => {
                 setPendingInviteCode('');

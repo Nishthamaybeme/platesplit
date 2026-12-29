@@ -173,6 +173,7 @@ export function SquadView({
       dietaryTag,
       isPayer,
       ...(editing?.isMe ? { isMe: true } : {}),
+      ...(editing?.userId ? { userId: editing.userId } : {}),
       ...(cleanUpi ? { upiId: cleanUpi } : {}),
       ...(cleanPhone ? { phone: cleanPhone } : {}),
       ...(cleanEmail ? { email: cleanEmail } : {}),
@@ -387,6 +388,11 @@ export function SquadView({
                           You
                         </span>
                       )}
+                      {friend.userId && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                          Synced
+                        </span>
+                      )}
                       <DietDot tag={friend.dietaryTag} size="xs" />
                       {friend.isPayer && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-800">
@@ -400,7 +406,7 @@ export function SquadView({
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-0.5">
-                    {!friend.isMe && (
+                    {!friend.isMe && !friend.userId && (
                       <button
                         type="button"
                         onClick={() => openInviteModal(friend)}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'platesplit-cache-v25';
+const CACHE_NAME = 'platesplit-cache-v26';
 const APP_SHELL = [
   './',
   './index.html',

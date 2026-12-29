@@ -11,8 +11,10 @@ import {
   Share2,
 } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
-import { createEmptyState, createMeFriend } from '../domain/sampleData';
+import { createEmptyState } from '../domain/sampleData';
+import type { ConnectedRoomMember } from '../domain/roomSync';
 import type { PlateSplitState } from '../domain/types';
+import { AvatarBadge } from './DietBadge';
 import {
   buildInviteMessage,
   buildWhatsAppInviteUrl,
@@ -22,6 +24,7 @@ import {
   acceptRoomInvite,
   buildRoomInviteUrl,
   createSyncRoom,
+  getRoomMembers,
   isGoogleProviderEnabled,
   joinSyncRoomByCode,
   pullRoomState,
@@ -47,11 +50,13 @@ interface SyncViewProps {
   pendingInvites: PendingRoomInvite[];
   pendingRoomPreview: RoomPreview | null;
   activeRoom: SyncRoomInfo | null;
+  roomMembers: ConnectedRoomMember[];
   pendingInviteCode: string;
   syncStatus: 'idle' | 'syncing' | 'live' | 'error';
   onUserChange: (user: User | null) => void;
   onProfileChange: (profile: UserProfile | null) => void;
   onActiveRoomChange: (room: SyncRoomInfo | null) => void;
+  onRoomMembersChange: (members: ConnectedRoomMember[]) => void;
   onRefreshAccountData: () => Promise<void>;
   onClearPendingInviteCode: () => void;
   onApplyRemoteState: (next: PlateSplitState) => void;
@@ -79,11 +84,13 @@ export function SyncView({
   pendingInvites,
   pendingRoomPreview,
   activeRoom,
+  roomMembers,
   pendingInviteCode,
   syncStatus,
   onUserChange,
   onProfileChange,
   onActiveRoomChange,
+  onRoomMembersChange,
   onRefreshAccountData,
   onClearPendingInviteCode,
   onApplyRemoteState,
@@ -203,8 +210,15 @@ export function SyncView({
       if (pRes.ok) onProfileChange(pRes.profile);
     }
 
-    const me = createMeFriend(user.email);
-    me.name = displayName;
+    const me = {
+      id: `u_${user.id}`,
+      userId: user.id,
+      name: displayName,
+      dietaryTag: state.friends.find((f) => f.isMe)?.dietaryTag ?? ('veg' as const),
+      isPayer: true,
+      isMe: true,
+      ...(user.email ? { email: user.email } : {}),
+    };
     const initialState = startBlank ? createEmptyState(me) : state;
 
     const res = await createSyncRoom(chosenName, displayName, initialState);
@@ -277,11 +291,13 @@ export function SyncView({
   const handlePullNow = async () => {
     if (!activeRoom) return;
     setBusy(true);
-    const remote = await pullRoomState(activeRoom.id);
-    if (remote) {
-      onApplyRemoteState(remote);
-      onNotify('Synced');
-    }
+    const [remote, members] = await Promise.all([
+      pullRoomState(activeRoom.id),
+      getRoomMembers(activeRoom.id),
+    ]);
+    onRoomMembersChange(members);
+    if (remote) onApplyRemoteState(remote);
+    onNotify(`Synced (${members.length} member${members.length === 1 ? '' : 's'})`);
     setBusy(false);
   };
 
@@ -470,6 +486,35 @@ export function SyncView({
                   <Copy className="h-4 w-4" />
                 </button>
               </div>
+
+              {roomMembers.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-white/80 p-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">
+                    Connected Members ({roomMembers.length})
+                  </p>
+                  <ul className="space-y-1.5">
+                    {roomMembers.map((m) => (
+                      <li key={m.userId} className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <AvatarBadge name={m.displayName} seed={m.userId} size="xs" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-stone-900">
+                              {m.displayName}
+                              {m.userId === user.id ? ' (You)' : ''}
+                            </p>
+                            {m.email && (
+                              <p className="truncate text-[10px] text-stone-500">{m.email}</p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                          {m.role === 'owner' ? 'Owner' : 'Joined'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <a

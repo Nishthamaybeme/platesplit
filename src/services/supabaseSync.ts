@@ -1,5 +1,9 @@
 import { createClient, type RealtimeChannel, type SupabaseClient, type User } from '@supabase/supabase-js';
 import type { ParsedReceipt } from '../domain/receiptParser';
+import {
+  stripViewerFlagsForRemote,
+  type ConnectedRoomMember,
+} from '../domain/roomSync';
 import { parseAndValidateBackupJson } from '../domain/storage';
 import type { DietaryTag, Friend, PlateSplitState } from '../domain/types';
 import { parseStructuredBillJson } from './geminiBillScanner';
@@ -341,24 +345,31 @@ export async function createSyncRoom(
     return { ok: false, error: roomErr?.message ?? 'Could not create room.' };
   }
 
-  await client.from('room_members').insert({
+  const cleanInitial = stripViewerFlagsForRemote(initialState);
+  const { error: memErr } = await client.from('room_members').insert({
     room_id: roomRow.id,
     user_id: user.id,
     display_name: displayName.trim() || user.email?.split('@')[0] || 'Member',
     role: 'owner',
   });
+  if (memErr) {
+    return { ok: false, error: memErr.message };
+  }
 
-  await client.from('room_state').upsert({
+  const { error: stateErr } = await client.from('room_state').upsert({
     room_id: roomRow.id,
     state_json: {
       version: 1,
-      friends: initialState.friends,
-      outings: initialState.outings,
-      defaultCurrency: initialState.defaultCurrency ?? 'INR',
+      friends: cleanInitial.friends,
+      outings: cleanInitial.outings,
+      defaultCurrency: cleanInitial.defaultCurrency ?? 'INR',
     },
     updated_by: user.id,
     updated_at: new Date().toISOString(),
   });
+  if (stateErr) {
+    return { ok: false, error: stateErr.message };
+  }
 
   const room: SyncRoomInfo = {
     id: roomRow.id,
@@ -398,6 +409,32 @@ export async function joinSyncRoomByCode(
   return { ok: true, room, state: remoteState };
 }
 
+export async function getRoomMembers(roomId: string): Promise<ConnectedRoomMember[]> {
+  const client = getSupabaseClient();
+  if (!client || !roomId) return [];
+  const { data, error } = await client.rpc('get_room_members', { p_room_id: roomId });
+  if (error || !Array.isArray(data)) return [];
+  return (
+    data as Array<{
+      user_id: string;
+      display_name: string;
+      email: string | null;
+      role: string;
+      dietary_tag: string;
+      upi_id: string | null;
+      joined_at: string;
+    }>
+  ).map((row) => ({
+    userId: row.user_id,
+    displayName: row.display_name,
+    email: row.email ?? undefined,
+    role: row.role === 'owner' ? 'owner' : 'member',
+    dietaryTag: row.dietary_tag === 'non-veg' ? 'non-veg' : 'veg',
+    upiId: row.upi_id ?? undefined,
+    joinedAt: row.joined_at,
+  }));
+}
+
 export async function pullRoomState(roomId: string): Promise<PlateSplitState | null> {
   const client = getSupabaseClient();
   if (!client) return null;
@@ -416,13 +453,14 @@ export async function pushRoomState(roomId: string, state: PlateSplitState): Pro
   if (!client) return false;
   const { data: userRes } = await client.auth.getUser();
   if (!userRes.user) return false;
+  const clean = stripViewerFlagsForRemote(state);
   const { error } = await client.from('room_state').upsert({
     room_id: roomId,
     state_json: {
       version: 1,
-      friends: state.friends,
-      outings: state.outings,
-      defaultCurrency: state.defaultCurrency ?? 'INR',
+      friends: clean.friends,
+      outings: clean.outings,
+      defaultCurrency: clean.defaultCurrency ?? 'INR',
     },
     updated_by: userRes.user.id,
     updated_at: new Date().toISOString(),
@@ -432,13 +470,14 @@ export async function pushRoomState(roomId: string, state: PlateSplitState): Pro
 
 export function subscribeToRoomState(
   roomId: string,
-  onRemoteState: (state: PlateSplitState) => void,
+  onRemoteState: (state: PlateSplitState, updatedBy?: string | null) => void,
+  onMembersChanged?: () => void,
 ): () => void {
   const client = getSupabaseClient();
   if (!client) return () => undefined;
 
   const channel: RealtimeChannel = client
-    .channel(`room_state:${roomId}`)
+    .channel(`room_sync:${roomId}`)
     .on(
       'postgres_changes',
       {
@@ -448,10 +487,22 @@ export function subscribeToRoomState(
         filter: `room_id=eq.${roomId}`,
       },
       (payload) => {
-        const nextJson = (payload.new as { state_json?: unknown } | null)?.state_json;
-        if (!nextJson) return;
-        const parsed = parseAndValidateBackupJson(JSON.stringify(nextJson));
-        if (parsed.ok) onRemoteState(parsed.state);
+        const row = payload.new as { state_json?: unknown; updated_by?: string | null } | null;
+        if (!row?.state_json) return;
+        const parsed = parseAndValidateBackupJson(JSON.stringify(row.state_json));
+        if (parsed.ok) onRemoteState(parsed.state, row.updated_by ?? null);
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'room_members',
+        filter: `room_id=eq.${roomId}`,
+      },
+      () => {
+        onMembersChanged?.();
       },
     )
     .subscribe();

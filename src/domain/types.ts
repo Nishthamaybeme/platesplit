@@ -13,7 +13,10 @@ export interface Friend {
   name: string;
   dietaryTag: DietaryTag;
   isPayer: boolean;
+  /** Viewer-local flag (never relied upon inside shared room JSON; recomputed from userId). */
   isMe?: boolean;
+  /** Linked Supabase auth user ID when this friend is a connected room member. */
+  userId?: string;
   upiId?: string;
   phone?: string;
   email?: string;
