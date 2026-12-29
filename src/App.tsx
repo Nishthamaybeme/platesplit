@@ -20,12 +20,16 @@ import {
   getMyRooms,
   getSavedActiveRoom,
   getSupabaseClient,
+  isGoogleProviderEnabled,
+  joinSyncRoomByCode,
   previewRoomByCode,
   pullRoomState,
   pushRoomState,
   saveActiveRoom,
   saveRoomInviteForFriend,
+  signInWithGoogleOAuth,
   subscribeToRoomState,
+  upsertMyProfile,
   type PendingRoomInvite,
   type RoomPreview,
   type SyncRoomInfo,
@@ -81,7 +85,7 @@ export function App() {
   const [incomingSquad, setIncomingSquad] = useState<{ friends: Friend[]; outings: Outing[] } | null>(null);
 
   // Supabase auth, profile matching & live sync room state
-  const [supabaseConfigTick, setSupabaseConfigTick] = useState(0);
+  const [supabaseConfigTick] = useState(0);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [myRooms, setMyRooms] = useState<SyncRoomInfo[]>([]);
@@ -90,6 +94,7 @@ export function App() {
   const [activeRoom, setActiveRoom] = useState<SyncRoomInfo | null>(() => getSavedActiveRoom());
   const [pendingInviteCode, setPendingInviteCode] = useState('');
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'live' | 'error'>('idle');
+  const [showGooglePrompt, setShowGooglePrompt] = useState(false);
   const isApplyingRemoteRef = useRef(false);
   const pushTimerRef = useRef<number | null>(null);
 
@@ -163,7 +168,27 @@ export function App() {
     return () => window.removeEventListener('hashchange', checkHash);
   }, [notify]);
 
-  // Monitor Supabase auth session when configured
+  // On first open when Google OAuth is enabled and not signed in, offer clean 1-tap Google login.
+  useEffect(() => {
+    if (authUser) {
+      setShowGooglePrompt(false);
+      return undefined;
+    }
+    try {
+      if (window.localStorage.getItem('platesplit_google_prompt_dismissed') === '1') return undefined;
+    } catch {
+      return undefined;
+    }
+    let active = true;
+    void isGoogleProviderEnabled().then((enabled) => {
+      if (active && enabled) setShowGooglePrompt(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authUser]);
+
+  // Monitor Supabase auth session & sync Google profile + auto-join pending ?room=CODE
   useEffect(() => {
     const client = getSupabaseClient();
     if (!client) {
@@ -182,6 +207,60 @@ export function App() {
       sub.subscription.unsubscribe();
     };
   }, [supabaseConfigTick]);
+
+  // When a Google/email user signs in, auto-fill "You" & auto-join any pending ?room=CODE link
+  useEffect(() => {
+    if (!authUser) return;
+    const metaName =
+      typeof authUser.user_metadata?.full_name === 'string'
+        ? authUser.user_metadata.full_name
+        : typeof authUser.user_metadata?.name === 'string'
+          ? authUser.user_metadata.name
+          : '';
+    const displayName = metaName.trim() || authUser.email?.split('@')[0] || 'You';
+
+    setState((prev) => {
+      const existingMe = prev.friends.find((f) => f.isMe);
+      if (existingMe) {
+        if (existingMe.email === authUser.email && existingMe.name !== 'You') return prev;
+        return {
+          ...prev,
+          friends: prev.friends.map((f) =>
+            f.isMe
+              ? {
+                  ...f,
+                  name: f.name === 'You' ? displayName : f.name,
+                  ...(authUser.email ? { email: authUser.email } : {}),
+                }
+              : f,
+          ),
+        };
+      }
+      return prev;
+    });
+
+    void upsertMyProfile({ displayName }).then((res) => {
+      if (res.ok) setProfile(res.profile);
+    });
+
+    if (pendingInviteCode) {
+      void joinSyncRoomByCode(pendingInviteCode, displayName).then((res) => {
+        if (res.ok) {
+          setActiveRoom(res.room);
+          setPendingInviteCode('');
+          setPendingRoomPreview(null);
+          if (res.state) {
+            isApplyingRemoteRef.current = true;
+            setState({ ...res.state, isSampleData: false });
+            window.setTimeout(() => {
+              isApplyingRemoteRef.current = false;
+            }, 300);
+          }
+          notify(`Joined "${res.room.name}" — live sync ON!`);
+        }
+      });
+    }
+  }, [authUser, pendingInviteCode, notify]);
 
   const refreshAccountData = useCallback(async () => {
     if (!authUser) {
@@ -623,7 +702,6 @@ export function App() {
               onApplyRemoteState={applyRemoteState}
               onCopyText={copyText}
               onNotify={notify}
-              onConfigChanged={() => setSupabaseConfigTick((t) => t + 1)}
             />
           )}
 
@@ -760,6 +838,48 @@ export function App() {
             </div>
           </div>
         )}
+      </ModalSheet>
+
+      <ModalSheet
+        open={showGooglePrompt && !authUser && !incomingShare && !incomingSquad}
+        onClose={() => {
+          setShowGooglePrompt(false);
+          try {
+            window.localStorage.setItem('platesplit_google_prompt_dismissed', '1');
+          } catch {
+            // ignore
+          }
+        }}
+        title="Welcome to PlateSplit"
+        subtitle="Sign in with Google to save your profile and sync bills live with friends."
+      >
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => {
+              void signInWithGoogleOAuth().then((res) => {
+                if (!res.ok) notify(res.message);
+              });
+            }}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl bg-teal-700 text-sm font-bold text-white shadow-sm hover:bg-teal-800"
+          >
+            Continue with Google
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowGooglePrompt(false);
+              try {
+                window.localStorage.setItem('platesplit_google_prompt_dismissed', '1');
+              } catch {
+                // ignore
+              }
+            }}
+            className="w-full py-1.5 text-xs font-semibold text-stone-500 hover:text-stone-800"
+          >
+            Continue offline for now
+          </button>
+        </div>
       </ModalSheet>
 
       <Toast message={toast} />

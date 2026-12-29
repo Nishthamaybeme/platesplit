@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
   Copy,
   Download,
@@ -17,6 +18,7 @@ import { CURRENCY_LIST, type CurrencyCode } from '../domain/currency';
 import { exportBackupJson, parseAndValidateBackupJson } from '../domain/storage';
 import type { PlateSplitState } from '../domain/types';
 import type { ThemeMode } from '../hooks/useTheme';
+import { triggerBrowserPaymentNotification } from '../services/reminders';
 
 interface BackupViewProps {
   state: PlateSplitState;
@@ -161,6 +163,32 @@ export function BackupView({
             </option>
           ))}
         </select>
+      </section>
+
+      {/* Payment Reminders / Notifications */}
+      <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+        <div className="flex items-center gap-2">
+          <Bell className="h-4 w-4 text-teal-700" />
+          <h3 className="text-sm font-bold text-stone-900">Notifications</h3>
+        </div>
+        <p className="mt-0.5 text-xs text-stone-500">
+          Allow device payment reminders from Balances &amp; Split.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            void triggerBrowserPaymentNotification({
+              debtorName: 'Sample Friend',
+              creditorName: 'You',
+              amountFormatted: '₹250',
+              outingTitle: 'PlateSplit Notifications Active',
+            }).then((res) => onNotify(res.message));
+          }}
+          className="mt-3 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 text-xs font-bold text-stone-800 hover:bg-stone-100"
+        >
+          <Bell className="h-3.5 w-3.5" />
+          Enable &amp; Test Notification
+        </button>
       </section>
 
       {/* Local storage status */}
