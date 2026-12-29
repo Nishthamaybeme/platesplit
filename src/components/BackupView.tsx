@@ -347,12 +347,12 @@ export function BackupView({
       {/* Sample & reset */}
       <section className="space-y-2.5 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
         <h3 className="text-sm font-bold text-stone-900">Sample Data & Reset</h3>
-        {hasActiveSyncedGroup && (
-          <p className="text-[11px] leading-relaxed text-stone-500">
-            Clearing data only resets the friends and outings inside{' '}
-            <strong>{activeGroupName ?? 'the current group'}</strong> — it does not delete your synced groups. To delete or leave a group, open the <strong>Groups</strong> tab and tap the trash/exit icon.
-          </p>
-        )}
+        <p className="text-[11px] leading-relaxed text-stone-500">
+          {hasActiveSyncedGroup
+            ? <>Clearing data only resets the friends and outings inside <strong>{activeGroupName ?? 'the current group'}</strong> — it does not delete your synced groups.</>
+            : <>Clearing data only resets this device&apos;s local copy — it does not delete synced cloud groups.</>}{' '}
+          To delete or leave a group, open the <strong>Groups</strong> tab and tap its trash/exit icon.
+        </p>
         <button
           type="button"
           onClick={() => {
