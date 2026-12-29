@@ -187,6 +187,10 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
           rawItem.customSplitValues,
           (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0,
         );
+        const itemPayerId =
+          typeof rawItem.payerId === 'string' && rawItem.payerId.trim()
+            ? rawItem.payerId.trim()
+            : undefined;
         foodItems.push({
           id: rawItem.id,
           name: rawItem.name.trim() || 'Item',
@@ -196,6 +200,7 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
           customAttendeeIds: asStringArray(rawItem.customAttendeeIds),
           ...(strategy ? { customSplitStrategy: strategy } : {}),
           ...(Object.keys(customSplitValues).length > 0 ? { customSplitValues } : {}),
+          ...(itemPayerId ? { payerId: itemPayerId } : {}),
         });
       }
     }

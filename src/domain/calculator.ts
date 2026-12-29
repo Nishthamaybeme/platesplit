@@ -79,6 +79,7 @@ export function calculateOuting(
   );
 
   const foodPreTaxByMember = new Map<string, number>();
+  const foodItemPaidPreTaxByPayer = new Map<string, number>();
   const vegItemShareByMember = new Map<string, number>();
   const nonVegItemShareByMember = new Map<string, number>();
 
@@ -188,6 +189,10 @@ export function calculateOuting(
 
     const allocatedThisItem = Object.values(sharesPaise).reduce((s, v) => s + v, 0);
     allocatedFoodSubtotalPaise += allocatedThisItem;
+    const itemPayerId = item.payerId || outing.payerId;
+    if (itemPayerId && allocatedThisItem > 0) {
+      addToMap(foodItemPaidPreTaxByPayer, itemPayerId, allocatedThisItem);
+    }
 
     for (const [memberId, share] of Object.entries(sharesPaise)) {
       addToMap(foodPreTaxByMember, memberId, share);
@@ -366,10 +371,63 @@ export function calculateOuting(
     pairwiseDebt.set(key, (pairwiseDebt.get(key) ?? 0) + amountPaise);
   };
 
-  for (const memberId of attendeeIds) {
-    const finalFood = foodFinalByMember[memberId] ?? 0;
-    if (outing.payerId && memberId !== outing.payerId && finalFood > 0) {
-      addPairwiseDebt(memberId, outing.payerId, finalFood);
+  // Credit each food payer proportionally to the items they paid so sum === finalFoodPayablePaise
+  const foodPayerIds = Array.from(foodItemPaidPreTaxByPayer.keys()).filter(
+    (id) => (foodItemPaidPreTaxByPayer.get(id) ?? 0) > 0,
+  );
+  const hasMultipleFoodPayers =
+    foodPayerIds.length > 1 ||
+    (foodPayerIds.length === 1 && foodPayerIds[0] !== outing.payerId);
+
+  const foodPaidByMember: Record<string, number> = {};
+  if (!hasMultipleFoodPayers) {
+    if (outing.payerId && finalFoodPayablePaise > 0) {
+      foodPaidByMember[outing.payerId] = finalFoodPayablePaise;
+    }
+    for (const memberId of attendeeIds) {
+      const finalFood = foodFinalByMember[memberId] ?? 0;
+      if (outing.payerId && memberId !== outing.payerId && finalFood > 0) {
+        addPairwiseDebt(memberId, outing.payerId, finalFood);
+      }
+    }
+  } else {
+    const apportionedPaid = apportionByWeights(
+      finalFoodPayablePaise,
+      foodPayerIds.map((id) => ({
+        id,
+        weight: foodItemPaidPreTaxByPayer.get(id) ?? 0,
+      })),
+    );
+    Object.assign(foodPaidByMember, apportionedPaid);
+
+    // Greedy minimum-transfer matching on net food positions (creditor -> debtor)
+    const foodPeople = Array.from(new Set([...attendeeIds, ...foodPayerIds]));
+    const creditors = foodPeople
+      .map((id) => ({
+        id,
+        amount: (foodPaidByMember[id] ?? 0) - (foodFinalByMember[id] ?? 0),
+      }))
+      .filter((x) => x.amount > 0)
+      .sort((a, b) => b.amount - a.amount);
+    const debtors = foodPeople
+      .map((id) => ({
+        id,
+        amount: (foodFinalByMember[id] ?? 0) - (foodPaidByMember[id] ?? 0),
+      }))
+      .filter((x) => x.amount > 0)
+      .sort((a, b) => b.amount - a.amount);
+
+    let ci = 0;
+    let di = 0;
+    while (ci < creditors.length && di < debtors.length) {
+      const settle = Math.min(creditors[ci].amount, debtors[di].amount);
+      if (settle > 0) {
+        addPairwiseDebt(debtors[di].id, creditors[ci].id, settle);
+        creditors[ci].amount -= settle;
+        debtors[di].amount -= settle;
+      }
+      if (creditors[ci].amount <= 0) ci += 1;
+      if (debtors[di].amount <= 0) di += 1;
     }
   }
 
@@ -436,6 +494,9 @@ export function calculateOuting(
   if (outing.payerId && finalFoodPayablePaise > 0) {
     memberIdSet.add(outing.payerId);
   }
+  for (const [payerId, amt] of Object.entries(foodPaidByMember)) {
+    if (amt > 0) memberIdSet.add(payerId);
+  }
 
   const memberBreakdowns: MemberBreakdown[] = Array.from(memberIdSet).map((friendId) => {
     const friend = friendsById.get(friendId);
@@ -453,7 +514,7 @@ export function calculateOuting(
     const cabSharePaise = cabShareByMember.get(friendId) ?? 0;
     const totalSharePaise = foodFinalPaise + cabSharePaise;
     const paidFrontedPaise =
-      (friendId === outing.payerId ? finalFoodPayablePaise : 0) +
+      (foodPaidByMember[friendId] ?? 0) +
       (cabPaidByMember.get(friendId) ?? 0);
 
     return {

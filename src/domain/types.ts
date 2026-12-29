@@ -40,6 +40,8 @@ export interface FoodItem {
    *  - 'exact': exact integer minor units (e.g. paise/cents)
    */
   customSplitValues?: Record<string, number>;
+  /** Optional per-item payer override; defaults to outing.payerId when unset. */
+  payerId?: string;
 }
 
 export interface Discount {

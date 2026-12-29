@@ -56,6 +56,15 @@ export function SplitTab({
   };
 
   const foodSumPaise = calc.memberBreakdowns.reduce((sum, m) => sum + m.foodFinalPaise, 0);
+  const foodPayerIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of outing.foodItems) {
+      const pid = item.payerId || outing.payerId;
+      if (pid) ids.add(pid);
+    }
+    if (ids.size === 0 && calc.payerId) ids.add(calc.payerId);
+    return ids;
+  }, [outing.foodItems, outing.payerId, calc.payerId]);
 
   return (
     <div className="space-y-4 pb-6">
@@ -304,7 +313,7 @@ export function SplitTab({
 
         <ul className="space-y-2.5">
           {calc.memberBreakdowns.map((member) => {
-            const isPayer = member.friendId === calc.payerId;
+            const isFoodPayer = foodPayerIds.has(member.friendId);
             return (
               <li
                 key={member.friendId}
@@ -319,12 +328,12 @@ export function SplitTab({
                           {member.name}
                         </span>
                         <DietDot tag={member.dietaryTag} size="xs" />
-                        {isPayer && (
+                        {isFoodPayer && (
                           <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
                             Food Payer
                           </span>
                         )}
-                        {!member.isOutingAttendee && (
+                        {!member.isOutingAttendee && !isFoodPayer && (
                           <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
                             Cab only
                           </span>
@@ -366,6 +375,13 @@ export function SplitTab({
                       value={formatMoney(cab.amountPaise, currency, { showDecimals: 'always' })}
                     />
                   ))}
+                  {member.paidFrontedPaise > 0 && (
+                    <Row
+                      label="Total paid"
+                      value={formatMoney(member.paidFrontedPaise, currency, { showDecimals: 'always' })}
+                      tone="green"
+                    />
+                  )}
                 </div>
               </li>
             );

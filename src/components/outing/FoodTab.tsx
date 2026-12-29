@@ -89,6 +89,7 @@ export function FoodTab({
   const [itemCustomIds, setItemCustomIds] = useState<string[]>([]);
   const [itemCustomStrategy, setItemCustomStrategy] = useState<CustomSplitStrategy>('equal');
   const [itemCustomValues, setItemCustomValues] = useState<Record<string, number>>({});
+  const [itemPayerId, setItemPayerId] = useState('');
   const [itemError, setItemError] = useState('');
 
   useEffect(() => {
@@ -152,6 +153,7 @@ export function FoodTab({
     setItemCustomIds([...outing.attendeeIds]);
     setItemCustomStrategy('equal');
     setItemCustomValues({});
+    setItemPayerId('');
     setItemError('');
     setItemModalOpen(true);
   };
@@ -167,6 +169,7 @@ export function FoodTab({
     );
     setItemCustomStrategy(item.customSplitStrategy ?? 'equal');
     setItemCustomValues(item.customSplitValues ? { ...item.customSplitValues } : {});
+    setItemPayerId(item.payerId && item.payerId !== outing.payerId ? item.payerId : '');
     setItemError('');
     setItemModalOpen(true);
   };
@@ -200,6 +203,7 @@ export function FoodTab({
       ...(itemAllocation === 'custom' && itemCustomStrategy !== 'equal'
         ? { customSplitStrategy: itemCustomStrategy, customSplitValues: itemCustomValues }
         : {}),
+      ...(itemPayerId && itemPayerId !== outing.payerId ? { payerId: itemPayerId } : {}),
     };
 
     onUpdateOuting((prev) => ({
@@ -340,6 +344,20 @@ export function FoodTab({
     [calc.itemBreakdowns],
   );
 
+  const foodPayerLabel = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of outing.foodItems) {
+      const pid = item.payerId || outing.payerId;
+      if (pid) ids.add(pid);
+    }
+    if (ids.size === 0 && outing.payerId) ids.add(outing.payerId);
+    const names = Array.from(ids).map((id) => friendsById.get(id)?.name ?? 'Unknown');
+    if (names.length === 0) return 'None';
+    if (names.length === 1) return names[0];
+    if (names.length === 2) return `${names[0]} & ${names[1]}`;
+    return `${names[0]} + ${names.length - 1} others`;
+  }, [outing.foodItems, outing.payerId, friendsById]);
+
   return (
     <div className="space-y-4 pb-6">
       {/* Collapsible outing details & attendees */}
@@ -355,7 +373,7 @@ export function FoodTab({
             </span>
             <div className="min-w-0">
               <p className="text-xs font-bold text-stone-900">
-                {outing.attendeeIds.length} Attending · Paid by {friendsById.get(outing.payerId)?.name ?? 'None'}
+                {outing.attendeeIds.length} Attending · Paid by {foodPayerLabel}
               </p>
               <p className="text-[11px] text-stone-500">
                 {calc.vegAttendeeIds.length} Veg · {calc.nonVegAttendeeIds.length} Non-Veg · Tap to edit
@@ -624,6 +642,11 @@ export function FoodTab({
                           {item.qty} × {formatMoney(item.unitPricePaise, currency)}
                         </span>
                         <AllocationBadge mode={item.allocation} count={recipientCount} />
+                        {item.payerId && item.payerId !== outing.payerId && (
+                          <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
+                            Paid by {friendsById.get(item.payerId)?.name ?? '?'}
+                          </span>
+                        )}
                         {item.allocation === 'custom' && item.customSplitStrategy && item.customSplitStrategy !== 'equal' && (
                           <span className="rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-violet-900">
                             {item.customSplitStrategy}
@@ -1037,6 +1060,29 @@ export function FoodTab({
               </button>
             </div>
           )}
+
+          <div>
+            <label htmlFor="item-payer" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+              Paid By (Optional)
+            </label>
+            <select
+              id="item-payer"
+              value={itemPayerId}
+              onChange={(e) => setItemPayerId(e.target.value)}
+              className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+            >
+              <option value="">
+                Bill payer ({friendsById.get(outing.payerId)?.name ?? 'Primary'})
+              </option>
+              {sortedFriends
+                .filter((f) => f.id !== outing.payerId)
+                .map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+            </select>
+          </div>
 
           {itemError && <p className="text-xs font-semibold text-red-600">{itemError}</p>}
 
