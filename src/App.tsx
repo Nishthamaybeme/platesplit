@@ -16,6 +16,7 @@ import { useTheme } from './hooks/useTheme';
 import {
   acceptRoomInvite,
   createSyncRoom,
+  deleteSyncRoom,
   getMyPendingInvites,
   getMyProfile,
   getMyRooms,
@@ -25,6 +26,7 @@ import {
   getSupabaseClient,
   isGoogleProviderEnabled,
   joinSyncRoomByCode,
+  leaveSyncRoom,
   previewRoomByCode,
   pullRoomState,
   pushRoomState,
@@ -40,7 +42,6 @@ import {
   type UserProfile,
 } from './services/supabaseSync';
 import { BackupView } from './components/BackupView';
-import { BalancesView } from './components/BalancesView';
 import { BottomNav, type AppTab } from './components/BottomNav';
 import { GroupDetailView, type GroupSubTab } from './components/GroupDetailView';
 import { GroupsView } from './components/GroupsView';
@@ -777,6 +778,72 @@ export function App() {
         ? 'Sample Squad'
         : 'My Group';
 
+  const handleDeleteGroup = async (room: SyncRoomInfo) => {
+    setGroupBusy(true);
+    try {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      if (activeRoom?.id === room.id) hydratedRoomIdRef.current = null;
+      const res = await deleteSyncRoom(room.id);
+      if (!res.ok) {
+        notify(res.error ?? 'Could not delete group.');
+        return;
+      }
+      setMyRooms((prev) => prev.filter((r) => r.id !== room.id));
+      setRoomSummaries((prev) => {
+        const next = { ...prev };
+        delete next[room.id];
+        return next;
+      });
+      if (activeRoom?.id === room.id) {
+        setActiveRoom(null);
+        setSelectedOutingId(null);
+        setInsideGroup(false);
+        setActiveTab('groups');
+        isApplyingRemoteRef.current = true;
+        setState(createEmptyState(createMeFriend(authUser?.email)));
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 350);
+      }
+      notify(`Deleted "${room.name}"`);
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleLeaveGroup = async (room: SyncRoomInfo) => {
+    setGroupBusy(true);
+    try {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      if (activeRoom?.id === room.id) hydratedRoomIdRef.current = null;
+      const res = await leaveSyncRoom(room.id);
+      if (!res.ok) {
+        notify(res.error ?? 'Could not leave group.');
+        return;
+      }
+      setMyRooms((prev) => prev.filter((r) => r.id !== room.id));
+      setRoomSummaries((prev) => {
+        const next = { ...prev };
+        delete next[room.id];
+        return next;
+      });
+      if (activeRoom?.id === room.id) {
+        setActiveRoom(null);
+        setSelectedOutingId(null);
+        setInsideGroup(false);
+        setActiveTab('groups');
+        isApplyingRemoteRef.current = true;
+        setState(createEmptyState(createMeFriend(authUser?.email)));
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 350);
+      }
+      notify(`Left "${room.name}"`);
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
   const headerTitle =
     activeTab === 'groups'
       ? activeOuting
@@ -784,11 +851,9 @@ export function App() {
         : insideGroup
           ? currentGroupDisplayName
           : 'PlateSplit'
-      : activeTab === 'balances'
-        ? 'Balances'
-        : activeTab === 'sync'
-          ? 'Account'
-          : 'Backup & App';
+      : activeTab === 'sync'
+        ? 'Account'
+        : 'Backup & App';
 
   const showBackArrow = activeTab === 'groups' && (Boolean(activeOuting) || insideGroup);
 
@@ -898,6 +963,8 @@ export function App() {
                 setInsideGroup(true);
               }}
               onCreateGroup={handleCreateGroupFromHome}
+              onDeleteGroup={handleDeleteGroup}
+              onLeaveGroup={handleLeaveGroup}
               onJoinByCode={handleJoinGroupByCode}
               onAcceptInvite={handleAcceptPendingInvite}
               onClearSample={() => {
@@ -929,6 +996,12 @@ export function App() {
               onMarkPairSettled={handleMarkPairSettled}
               onSaveFriend={handleSaveFriend}
               onDeleteFriend={handleDeleteFriend}
+              onDeleteGroup={
+                activeRoom && authUser ? () => handleDeleteGroup(activeRoom) : undefined
+              }
+              onLeaveGroup={
+                activeRoom && authUser ? () => handleLeaveGroup(activeRoom) : undefined
+              }
               onGoToAccount={() => handleSelectTab('sync')}
               onCopyText={copyText}
               onNotify={notify}
@@ -947,38 +1020,6 @@ export function App() {
               onCopyText={copyText}
               onNotify={notify}
             />
-          )}
-
-          {activeTab === 'balances' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-3.5 py-2.5 text-xs">
-                <span className="truncate font-semibold text-stone-600">
-                  Group: <strong className="text-stone-900">{currentGroupDisplayName}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('groups')}
-                  className="shrink-0 font-bold text-teal-700 hover:underline"
-                >
-                  Switch group
-                </button>
-              </div>
-              <BalancesView
-                friends={state.friends}
-                outings={state.outings}
-                defaultCurrency={defaultCurrency}
-                balances={balances}
-                onMarkPairSettled={handleMarkPairSettled}
-                onOpenOuting={(id) => {
-                  setActiveTab('groups');
-                  setInsideGroup(true);
-                  setGroupSubTab('outings');
-                  setSelectedOutingId(id);
-                }}
-                onCopyText={copyText}
-                onNotify={notify}
-              />
-            </div>
           )}
 
           {activeTab === 'sync' && (
@@ -1028,6 +1069,8 @@ export function App() {
           {activeTab === 'backup' && (
             <BackupView
               state={state}
+              hasActiveSyncedGroup={Boolean(activeRoom && authUser)}
+              activeGroupName={activeRoom && authUser ? activeRoom.name : null}
               themeMode={theme.mode}
               onChangeThemeMode={theme.setMode}
               onChangeDefaultCurrency={(nextCurrency) =>
@@ -1056,7 +1099,6 @@ export function App() {
         <BottomNav
           activeTab={activeTab}
           onSelect={handleSelectTab}
-          unpaidCount={balances.netPairs.length}
           isRoomLive={Boolean(activeRoom && authUser && syncStatus === 'live')}
         />
       </div>

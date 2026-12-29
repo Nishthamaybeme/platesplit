@@ -22,6 +22,8 @@ import { triggerBrowserPaymentNotification } from '../services/reminders';
 
 interface BackupViewProps {
   state: PlateSplitState;
+  hasActiveSyncedGroup?: boolean;
+  activeGroupName?: string | null;
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onChangeDefaultCurrency: (currency: CurrencyCode) => void;
@@ -36,6 +38,8 @@ interface BackupViewProps {
 
 export function BackupView({
   state,
+  hasActiveSyncedGroup = false,
+  activeGroupName = null,
   themeMode,
   onChangeThemeMode,
   onChangeDefaultCurrency,
@@ -343,6 +347,12 @@ export function BackupView({
       {/* Sample & reset */}
       <section className="space-y-2.5 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
         <h3 className="text-sm font-bold text-stone-900">Sample Data & Reset</h3>
+        {hasActiveSyncedGroup && (
+          <p className="text-[11px] leading-relaxed text-stone-500">
+            Clearing data only resets the friends and outings inside{' '}
+            <strong>{activeGroupName ?? 'the current group'}</strong> — it does not delete your synced groups. To delete or leave a group, open the <strong>Groups</strong> tab and tap the trash/exit icon.
+          </p>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -362,12 +372,14 @@ export function BackupView({
             className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 text-sm font-semibold text-red-800 transition hover:bg-red-100"
           >
             <Trash2 className="h-4 w-4" />
-            Clear All Data
+            {hasActiveSyncedGroup ? 'Clear Current Group Items' : 'Clear All Local Data'}
           </button>
         ) : (
           <div className="rounded-xl border border-red-300 bg-red-50 p-3">
             <p className="text-xs font-bold text-red-950">
-              Delete all friends and outings from this device?
+              {hasActiveSyncedGroup
+                ? `Clear all friends and outings inside "${activeGroupName ?? 'this group'}"? (The group itself stays until you delete it in Groups.)`
+                : 'Delete all friends and outings from this device?'}
             </p>
             <div className="mt-2.5 flex gap-2">
               <button
@@ -375,12 +387,12 @@ export function BackupView({
                 onClick={() => {
                   onClearAll();
                   setConfirmReset(false);
-                  onNotify('All data cleared');
+                  onNotify(hasActiveSyncedGroup ? 'Current group cleared' : 'All local data cleared');
                 }}
                 className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-red-700 px-3 text-xs font-bold text-white"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Yes, Clear Everything
+                {hasActiveSyncedGroup ? 'Yes, Clear Group Data' : 'Yes, Clear Everything'}
               </button>
               <button
                 type="button"

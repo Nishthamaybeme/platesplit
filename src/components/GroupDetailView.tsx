@@ -1,4 +1,16 @@
-import { Check, Copy, Link2, Lock, MessageCircle, ReceiptText, Users, Wallet } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Check,
+  Copy,
+  Link2,
+  Lock,
+  LogOut,
+  MessageCircle,
+  ReceiptText,
+  Trash2,
+  Users,
+  Wallet,
+} from 'lucide-react';
 import type { CurrencyCode } from '../domain/currency';
 import type { CumulativeBalances, Friend, Outing } from '../domain/types';
 import { buildInviteMessage, buildWhatsAppInviteUrl } from '../services/contacts';
@@ -27,6 +39,8 @@ interface GroupDetailViewProps {
   onMarkPairSettled: (contributions: Array<{ outingId: string; transferKey: string }>) => void;
   onSaveFriend: (friend: Friend) => void;
   onDeleteFriend: (friendId: string) => void;
+  onDeleteGroup?: () => Promise<void>;
+  onLeaveGroup?: () => Promise<void>;
   onGoToAccount: () => void;
   onCopyText: (text: string, label: string) => void;
   onNotify: (msg: string) => void;
@@ -50,10 +64,14 @@ export function GroupDetailView({
   onMarkPairSettled,
   onSaveFriend,
   onDeleteFriend,
+  onDeleteGroup,
+  onLeaveGroup,
   onGoToAccount,
   onCopyText,
   onNotify,
 }: GroupDetailViewProps) {
+  const [confirmAction, setConfirmAction] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
   const inviteUrl = activeRoom
     ? buildRoomInviteUrl(activeRoom.inviteCode)
     : typeof window !== 'undefined'
@@ -115,9 +133,56 @@ export function GroupDetailView({
               >
                 <Link2 className="h-3.5 w-3.5" />
               </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction((v) => !v)}
+                aria-label={activeRoom.isOwner ? 'Delete group' : 'Leave group'}
+                title={activeRoom.isOwner ? 'Delete group' : 'Leave group'}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-stone-400 transition hover:bg-red-50 hover:text-red-700"
+              >
+                {activeRoom.isOwner ? (
+                  <Trash2 className="h-3.5 w-3.5" />
+                ) : (
+                  <LogOut className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
           )}
         </div>
+
+        {activeRoom && confirmAction && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2">
+            <span className="text-xs font-bold text-red-900">
+              {activeRoom.isOwner ? 'Delete group for everyone?' : 'Leave this group?'}
+            </span>
+            <div className="flex shrink-0 gap-1.5">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setConfirmAction(false)}
+                className="rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-stone-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => {
+                  const fn = activeRoom.isOwner ? onDeleteGroup : onLeaveGroup;
+                  if (!fn) return;
+                  setActionBusy(true);
+                  void fn().finally(() => {
+                    setActionBusy(false);
+                    setConfirmAction(false);
+                  });
+                }}
+                className="rounded-lg bg-red-700 px-2.5 py-1 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {activeRoom.isOwner ? 'Delete' : 'Leave'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Segmented in-group tabs: Outings | Balances | Members */}

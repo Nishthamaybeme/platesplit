@@ -59,6 +59,7 @@ export interface SyncRoomInfo {
   inviteCode: string;
   name: string;
   memberCount?: number;
+  isOwner?: boolean;
 }
 
 export interface RoomCardSummary {
@@ -388,6 +389,7 @@ export async function createSyncRoom(
     id: roomRow.id,
     inviteCode: roomRow.invite_code,
     name: roomRow.name,
+    isOwner: true,
   };
   saveActiveRoom(room);
   return { ok: true, room };
@@ -545,14 +547,80 @@ export async function getMyRooms(): Promise<SyncRoomInfo[]> {
   if (!client) return [];
   const { data, error } = await client.rpc('get_my_rooms');
   if (error || !Array.isArray(data)) return [];
-  return (data as Array<{ id: string; invite_code: string; name: string; member_count: number }>).map(
-    (r) => ({
-      id: r.id,
-      inviteCode: r.invite_code,
-      name: r.name,
-      memberCount: Number(r.member_count ?? 1),
-    }),
-  );
+  return (
+    data as Array<{
+      id: string;
+      invite_code: string;
+      name: string;
+      member_count: number;
+      is_owner?: boolean;
+    }>
+  ).map((r) => ({
+    id: r.id,
+    inviteCode: r.invite_code,
+    name: r.name,
+    memberCount: Number(r.member_count ?? 1),
+    isOwner: Boolean(r.is_owner),
+  }));
+}
+
+export async function deleteSyncRoom(
+  roomId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, error: 'Supabase not configured.' };
+  const { data: userRes } = await client.auth.getUser();
+  if (!userRes.user) return { ok: false, error: 'Sign in first.' };
+
+  // Best-effort cleanup of stored receipt photos in this room folder
+  try {
+    const { data: files } = await client.storage.from('receipt-photos').list(roomId);
+    if (files && files.length > 0) {
+      await client.storage
+        .from('receipt-photos')
+        .remove(files.map((f) => `${roomId}/${f.name}`));
+    }
+  } catch {
+    // Non-fatal: DB row deletion still succeeds cleanly
+  }
+
+  const { data, error } = await client
+    .from('rooms')
+    .delete()
+    .eq('id', roomId)
+    .select('id');
+
+  if (error) return { ok: false, error: error.message };
+  if (!data || data.length === 0) {
+    return { ok: false, error: 'Only the group creator can delete this group.' };
+  }
+  const saved = getSavedActiveRoom();
+  if (saved?.id === roomId) saveActiveRoom(null);
+  return { ok: true };
+}
+
+export async function leaveSyncRoom(
+  roomId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, error: 'Supabase not configured.' };
+  const { data: userRes } = await client.auth.getUser();
+  if (!userRes.user) return { ok: false, error: 'Sign in first.' };
+
+  const { data, error } = await client
+    .from('room_members')
+    .delete()
+    .eq('room_id', roomId)
+    .eq('user_id', userRes.user.id)
+    .select('room_id');
+
+  if (error) return { ok: false, error: error.message };
+  if (!data || data.length === 0) {
+    return { ok: false, error: 'Could not leave this group.' };
+  }
+  const saved = getSavedActiveRoom();
+  if (saved?.id === roomId) saveActiveRoom(null);
+  return { ok: true };
 }
 
 /**

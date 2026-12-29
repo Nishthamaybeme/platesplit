@@ -1,28 +1,26 @@
-import { Archive, Cloud, LayoutGrid, Wallet } from 'lucide-react';
+import { Archive, Cloud, LayoutGrid } from 'lucide-react';
 
-export type AppTab = 'groups' | 'balances' | 'sync' | 'backup';
+export type AppTab = 'groups' | 'sync' | 'backup';
 
 interface BottomNavProps {
   activeTab: AppTab;
   onSelect: (tab: AppTab) => void;
-  unpaidCount: number;
   isRoomLive?: boolean;
 }
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; Icon: typeof LayoutGrid }> = [
   { id: 'groups', label: 'Groups', Icon: LayoutGrid },
-  { id: 'balances', label: 'Balances', Icon: Wallet },
   { id: 'sync', label: 'Account', Icon: Cloud },
   { id: 'backup', label: 'Backup', Icon: Archive },
 ];
 
-export function BottomNav({ activeTab, onSelect, unpaidCount, isRoomLive = false }: BottomNavProps) {
+export function BottomNav({ activeTab, onSelect, isRoomLive = false }: BottomNavProps) {
   return (
     <nav
       aria-label="Primary"
       className="fixed bottom-0 left-1/2 z-30 w-full max-w-lg -translate-x-1/2 border-t border-[#E6DFD5] bg-white/95 backdrop-blur-md safe-pb md:sticky md:left-0 md:translate-x-0 md:rounded-b-[28px]"
     >
-      <div className="grid grid-cols-4 px-2 pt-1.5">
+      <div className="grid grid-cols-3 px-2 pt-1.5">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (
@@ -41,11 +39,6 @@ export function BottomNav({ activeTab, onSelect, unpaidCount, isRoomLive = false
                 }`}
               >
                 <Icon className="h-[18px] w-[18px]" strokeWidth={isActive ? 2.4 : 1.9} />
-                {id === 'balances' && unpaidCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-none text-white tabular-nums">
-                    {unpaidCount > 9 ? '9+' : unpaidCount}
-                  </span>
-                )}
                 {id === 'sync' && isRoomLive && (
                   <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />
                 )}

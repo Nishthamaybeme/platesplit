@@ -5,8 +5,10 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  LogOut,
   Plus,
   Sparkles,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { formatMoney, type CurrencyCode } from '../domain/currency';
@@ -36,6 +38,8 @@ interface GroupsViewProps {
   onOpenRoom: (room: SyncRoomInfo) => void;
   onOpenLocalGroup: () => void;
   onCreateGroup: (name: string, includeCurrentLocalData: boolean) => Promise<void>;
+  onDeleteGroup: (room: SyncRoomInfo) => Promise<void>;
+  onLeaveGroup: (room: SyncRoomInfo) => Promise<void>;
   onJoinByCode: (code: string) => Promise<boolean>;
   onAcceptInvite: (invite: PendingRoomInvite) => Promise<void>;
   onClearSample: () => void;
@@ -58,6 +62,8 @@ export function GroupsView({
   onOpenRoom,
   onOpenLocalGroup,
   onCreateGroup,
+  onDeleteGroup,
+  onLeaveGroup,
   onJoinByCode,
   onAcceptInvite,
   onClearSample,
@@ -70,6 +76,7 @@ export function GroupsView({
   const [joinOpen, setJoinOpen] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [joinError, setJoinError] = useState('');
+  const [confirmRoom, setConfirmRoom] = useState<SyncRoomInfo | null>(null);
 
   const canOfferLocalMigration =
     isSignedIn && myRooms.length === 0 && !isSampleData && (localOutings.length > 0 || localFriends.length > 1);
@@ -236,15 +243,18 @@ export function GroupsView({
               const outingCount = summary?.outingCount ?? 0;
 
               return (
-                <li key={room.id}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRoom(room)}
-                    className={`group w-full rounded-2xl border bg-white p-4 text-left shadow-[0_2px_10px_rgba(28,25,23,0.04)] transition hover:border-teal-400 hover:shadow-[0_6px_20px_rgba(15,118,110,0.09)] active:scale-[0.99] ${
-                      isSelected ? 'border-teal-400' : 'border-[#E6DFD5]'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3">
+                <li
+                  key={room.id}
+                  className={`group rounded-2xl border bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)] transition hover:border-teal-400 hover:shadow-[0_6px_20px_rgba(15,118,110,0.09)] ${
+                    isSelected ? 'border-teal-400' : 'border-[#E6DFD5]'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoom(room)}
+                      className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                    >
                       <AvatarBadge name={room.name} seed={room.id} size="lg" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
@@ -264,48 +274,75 @@ export function GroupsView({
                           </span>
                         </p>
                       </div>
-                      <ChevronRight className="mt-2 h-5 w-5 shrink-0 text-stone-400 transition group-hover:translate-x-0.5 group-hover:text-teal-700" />
-                    </div>
-
-                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
-                      <div className="min-w-0">
-                        {summary ? (
-                          summary.outingCount === 0 ? (
-                            <span className="text-xs font-medium text-stone-400">
-                              Tap to add members &amp; outings
-                            </span>
-                          ) : (
-                            <span className="text-xs font-bold tabular-nums text-stone-700">
-                              Spend{' '}
-                              {summary.mixedCurrencies
-                                ? 'Multi-currency'
-                                : formatMoney(summary.totalSpendPaise, summary.currency)}
-                            </span>
-                          )
+                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmRoom(room)}
+                        aria-label={room.isOwner ? `Delete ${room.name}` : `Leave ${room.name}`}
+                        title={room.isOwner ? 'Delete group' : 'Leave group'}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-400 transition hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+                      >
+                        {room.isOwner ? (
+                          <Trash2 className="h-4 w-4" />
                         ) : (
-                          <span className="text-xs font-medium text-stone-400">Tap to open</span>
+                          <LogOut className="h-4 w-4" />
                         )}
-                      </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenRoom(room)}
+                        aria-label={`Open ${room.name}`}
+                        className="flex h-8 w-6 items-center justify-center text-stone-400 transition group-hover:translate-x-0.5 group-hover:text-teal-700"
+                      >
+                        <ChevronRight className="h-5 w-5" />
+                      </button>
+                    </div>
+                  </div>
 
-                      {summary && summary.outingCount > 0 ? (
-                        summary.unpaidPairsCount === 0 ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-green-50 px-2.5 py-0.5 text-[11px] font-bold text-green-800">
-                            <CheckCircle2 className="h-3 w-3" />
-                            All settled
+                  <button
+                    type="button"
+                    onClick={() => onOpenRoom(room)}
+                    className="mt-3 flex w-full items-center justify-between gap-2 border-t border-stone-100 pt-2.5 text-left"
+                  >
+                    <div className="min-w-0">
+                      {summary ? (
+                        summary.outingCount === 0 ? (
+                          <span className="text-xs font-medium text-stone-400">
+                            Tap to add members &amp; outings
                           </span>
                         ) : (
-                          <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 tabular-nums">
+                          <span className="text-xs font-bold tabular-nums text-stone-700">
+                            Spend{' '}
                             {summary.mixedCurrencies
-                              ? `${summary.unpaidPairsCount} pending`
-                              : `${formatMoney(summary.unpaidTotalPaise, summary.currency)} pending`}
+                              ? 'Multi-currency'
+                              : formatMoney(summary.totalSpendPaise, summary.currency)}
                           </span>
                         )
                       ) : (
-                        <span className="shrink-0 rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-bold text-teal-800">
-                          Live
-                        </span>
+                        <span className="text-xs font-medium text-stone-400">Tap to open</span>
                       )}
                     </div>
+
+                    {summary && summary.outingCount > 0 ? (
+                      summary.unpaidPairsCount === 0 ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-green-50 px-2.5 py-0.5 text-[11px] font-bold text-green-800">
+                          <CheckCircle2 className="h-3 w-3" />
+                          All settled
+                        </span>
+                      ) : (
+                        <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 tabular-nums">
+                          {summary.mixedCurrencies
+                            ? `${summary.unpaidPairsCount} pending`
+                            : `${formatMoney(summary.unpaidTotalPaise, summary.currency)} pending`}
+                        </span>
+                      )
+                    ) : (
+                      <span className="shrink-0 rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-bold text-teal-800">
+                        Live
+                      </span>
+                    )}
                   </button>
                 </li>
               );
@@ -473,6 +510,45 @@ export function GroupsView({
             Join Group
           </button>
         </form>
+      </ModalSheet>
+
+      {/* Delete / Leave confirmation modal */}
+      <ModalSheet
+        open={confirmRoom !== null}
+        onClose={() => setConfirmRoom(null)}
+        title={confirmRoom?.isOwner ? `Delete "${confirmRoom.name}"?` : `Leave "${confirmRoom?.name ?? ''}"?`}
+        subtitle={
+          confirmRoom?.isOwner
+            ? 'This permanently removes this group, its outings, balances, invites, and receipt photos for all members. Your other groups are not affected.'
+            : 'This removes the group from your phone only. Other members keep the group and its outings intact.'
+        }
+      >
+        {confirmRoom && (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmRoom(null)}
+              className="min-h-[46px] flex-1 rounded-xl border border-[#DFD7CC] bg-white text-sm font-semibold text-stone-700 hover:bg-stone-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const target = confirmRoom;
+                void (target.isOwner ? onDeleteGroup(target) : onLeaveGroup(target)).then(() => {
+                  setConfirmRoom(null);
+                });
+              }}
+              className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-700 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-50"
+            >
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+              {confirmRoom.isOwner ? 'Delete Group' : 'Leave Group'}
+            </button>
+          </div>
+        )}
       </ModalSheet>
     </div>
   );
