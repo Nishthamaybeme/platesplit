@@ -37,6 +37,7 @@ interface SquadViewProps {
   onGoToSync: () => void;
   onSaveFriend: (friend: Friend) => void;
   onDeleteFriend: (friendId: string) => void;
+  onMergeFriends?: (sourceId: string, targetId: string) => void;
   onCopyText: (text: string, label: string) => void;
   onNotify: (msg: string) => void;
 }
@@ -52,6 +53,7 @@ export function SquadView({
   onGoToSync,
   onSaveFriend,
   onDeleteFriend,
+  onMergeFriends,
   onCopyText,
   onNotify,
 }: SquadViewProps) {
@@ -67,6 +69,7 @@ export function SquadView({
   const [error, setError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [inviteFriend, setInviteFriend] = useState<Friend | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState('');
   const [snapshotBusy, setSnapshotBusy] = useState(false);
 
   const hasMe = friends.some((f) => f.isMe);
@@ -122,6 +125,7 @@ export function SquadView({
     setEmail(friend.email ?? '');
     setIsGuest(!friend.userId && (Boolean(friend.isGuest) || !friend.email));
     setGuestNote(friend.guestNote ?? '');
+    setMergeTargetId('');
     setError('');
     setModalOpen(true);
   };
@@ -680,6 +684,46 @@ export function SquadView({
           >
             {editing ? 'Save Changes' : isGuest ? 'Add Guest / Dummy' : 'Save & Send Invite'}
           </button>
+
+          {editing && !editing.userId && onMergeFriends && friends.some((f) => f.id !== editing.id && Boolean(f.userId)) && (
+            <div className="space-y-2 border-t border-stone-100 pt-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                Duplicate entry? Merge bills into a joined member
+              </p>
+              <div className="flex gap-2">
+                <select
+                  aria-label="Merge into member"
+                  value={mergeTargetId}
+                  onChange={(e) => setMergeTargetId(e.target.value)}
+                  className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-stone-50 px-2.5 py-2 text-xs font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                >
+                  <option value="">Pick member…</option>
+                  {friends
+                    .filter((f) => f.id !== editing.id && Boolean(f.userId))
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}{f.isMe ? ' (You)' : ''}
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!mergeTargetId}
+                  onClick={() => {
+                    if (!mergeTargetId) return;
+                    const targetName = friends.find((f) => f.id === mergeTargetId)?.name ?? 'member';
+                    onMergeFriends(editing.id, mergeTargetId);
+                    setModalOpen(false);
+                    setMergeTargetId('');
+                    onNotify(`Merged "${editing.name}" into ${targetName}`);
+                  }}
+                  className="shrink-0 rounded-xl bg-amber-700 px-3 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-45"
+                >
+                  Merge
+                </button>
+              </div>
+            </div>
+          )}
         </form>
       </ModalSheet>
 

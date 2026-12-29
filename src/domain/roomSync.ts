@@ -131,3 +131,97 @@ export function stripViewerFlagsForRemote(state: PlateSplitState): PlateSplitSta
     }),
   };
 }
+
+/**
+ * Merges a duplicate/unlinked guest friend (`sourceId`) into a real member (`targetId`),
+ * rewriting all outing, food item, custom split, cab, payer, and paid transfer references
+ * so no bill history or balance is lost.
+ */
+export function mergeDuplicateFriendInState(
+  state: PlateSplitState,
+  sourceId: string,
+  targetId: string,
+): PlateSplitState {
+  if (!sourceId || !targetId || sourceId === targetId) return state;
+  const source = state.friends.find((f) => f.id === sourceId);
+  const target = state.friends.find((f) => f.id === targetId);
+  if (!source || !target) return state;
+
+  const remapId = (id: string) => (id === sourceId ? targetId : id);
+  const remapUnique = (ids: string[]) => Array.from(new Set(ids.map(remapId)));
+
+  const nextFriends = state.friends
+    .filter((f) => f.id !== sourceId)
+    .map((f) => {
+      if (f.id !== targetId) return f;
+      return {
+        ...f,
+        ...(f.upiId || source.upiId ? { upiId: f.upiId ?? source.upiId } : {}),
+        ...(f.phone || source.phone ? { phone: f.phone ?? source.phone } : {}),
+        ...(f.email || source.email ? { email: f.email ?? source.email } : {}),
+        isPayer: f.isPayer || source.isPayer,
+      };
+    });
+
+  const nextOutings = state.outings.map((o) => {
+    const nextOverrides = o.dietaryOverrides ? { ...o.dietaryOverrides } : undefined;
+    if (nextOverrides && sourceId in nextOverrides) {
+      if (!(targetId in nextOverrides)) nextOverrides[targetId] = nextOverrides[sourceId];
+      delete nextOverrides[sourceId];
+    }
+
+    const nextFoodItems = o.foodItems.map((it) => {
+      const nextCustomIds = remapUnique(it.customAttendeeIds);
+      let nextCustomValues = it.customSplitValues ? { ...it.customSplitValues } : undefined;
+      if (nextCustomValues && sourceId in nextCustomValues) {
+        nextCustomValues[targetId] =
+          (nextCustomValues[targetId] ?? 0) + (nextCustomValues[sourceId] ?? 0);
+        delete nextCustomValues[sourceId];
+      }
+      return {
+        ...it,
+        ...(it.payerId ? { payerId: remapId(it.payerId) } : {}),
+        customAttendeeIds: nextCustomIds,
+        ...(nextCustomValues ? { customSplitValues: nextCustomValues } : {}),
+      };
+    });
+
+    const nextCabs = o.cabExpenses.map((c) => ({
+      ...c,
+      ...(c.payerId ? { payerId: remapId(c.payerId) } : {}),
+      attendeeIds: remapUnique(c.attendeeIds),
+    }));
+
+    const nextPaidKeys: Record<string, boolean> = {};
+    for (const [key, val] of Object.entries(o.paidTransferKeys)) {
+      if (!val) continue;
+      const parts = key.split('::');
+      if (parts.length === 2) {
+        const d = remapId(parts[0]);
+        const c = remapId(parts[1]);
+        if (d !== c) nextPaidKeys[`${d}::${c}`] = true;
+      } else {
+        nextPaidKeys[key] = true;
+      }
+    }
+
+    return {
+      ...o,
+      payerId: remapId(o.payerId),
+      attendeeIds: remapUnique(o.attendeeIds),
+      ...(nextOverrides && Object.keys(nextOverrides).length > 0
+        ? { dietaryOverrides: nextOverrides }
+        : { dietaryOverrides: undefined }),
+      foodItems: nextFoodItems,
+      cabExpenses: nextCabs,
+      paidTransferKeys: nextPaidKeys,
+    };
+  });
+
+  return {
+    ...state,
+    isSampleData: false,
+    friends: nextFriends,
+    outings: nextOutings,
+  };
+}

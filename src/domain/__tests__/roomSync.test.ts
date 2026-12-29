@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  mergeDuplicateFriendInState,
   mergeRoomMembersIntoFriends,
   stripViewerFlagsForRemote,
   type ConnectedRoomMember,
@@ -80,6 +81,52 @@ describe('roomSync — Splitwise-style room member merging', () => {
     expect(res.changed).toBe(true);
     expect(b.dietaryTag).toBe('non-veg');
     expect(b.upiId).toBe('friendb@upi');
+  });
+
+  it('merges a duplicate guest entry into a joined member across all outings', () => {
+    const state: PlateSplitState = {
+      version: 1,
+      friends: [
+        { id: 'u_owner', userId: 'owner', name: 'Owner', dietaryTag: 'non-veg', isPayer: true },
+        { id: 'f_dup', name: 'Friend Dup', dietaryTag: 'veg', isPayer: false },
+        { id: 'u_real', userId: 'real', name: 'Friend Real', dietaryTag: 'veg', isPayer: false, isMe: true },
+      ],
+      outings: [
+        {
+          id: 'o1',
+          title: 'Momos',
+          date: '2026-12-29',
+          payerId: 'u_owner',
+          attendeeIds: ['u_owner', 'f_dup'],
+          foodItems: [
+            {
+              id: 'i1',
+              name: 'Momos',
+              qty: 2,
+              unitPricePaise: 10000,
+              allocation: 'custom',
+              customAttendeeIds: ['u_owner', 'f_dup'],
+              customSplitStrategy: 'exact',
+              customSplitValues: { u_owner: 10000, f_dup: 10000 },
+            },
+          ],
+          charges: { taxPaise: 0, autoTaxPercent: 5, deliveryFeePaise: 0, serviceFeePaise: 0, packagingFeePaise: 0, discounts: [] },
+          cabExpenses: [
+            { id: 'c1', title: 'Auto', amountPaise: 6000, attendeeIds: ['u_owner', 'f_dup'], payerId: 'f_dup' },
+          ],
+          paidTransferKeys: { 'f_dup::u_owner': true },
+        },
+      ],
+    };
+
+    const merged = mergeDuplicateFriendInState(state, 'f_dup', 'u_real');
+    expect(merged.friends.map((f) => f.id)).toEqual(['u_owner', 'u_real']);
+    expect(merged.outings[0].attendeeIds).toEqual(['u_owner', 'u_real']);
+    expect(merged.outings[0].foodItems[0].customAttendeeIds).toEqual(['u_owner', 'u_real']);
+    expect(merged.outings[0].foodItems[0].customSplitValues).toEqual({ u_owner: 10000, u_real: 10000 });
+    expect(merged.outings[0].cabExpenses[0].payerId).toBe('u_real');
+    expect(merged.outings[0].cabExpenses[0].attendeeIds).toEqual(['u_owner', 'u_real']);
+    expect(merged.outings[0].paidTransferKeys).toEqual({ 'u_real::u_owner': true });
   });
 
   it('strips viewer-local isMe flags before pushing state_json to Supabase', () => {

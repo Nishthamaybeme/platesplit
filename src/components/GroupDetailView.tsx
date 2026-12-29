@@ -37,6 +37,7 @@ interface GroupDetailViewProps {
   onMarkPairSettled: (contributions: Array<{ outingId: string; transferKey: string }>) => void;
   onSaveFriend: (friend: Friend) => void;
   onDeleteFriend: (friendId: string) => void;
+  onMergeFriends?: (sourceId: string, targetId: string) => void;
   onDeleteGroup?: () => Promise<void>;
   onLeaveGroup?: () => Promise<void>;
   onGoToAccount: () => void;
@@ -62,6 +63,7 @@ export function GroupDetailView({
   onMarkPairSettled,
   onSaveFriend,
   onDeleteFriend,
+  onMergeFriends,
   onDeleteGroup,
   onLeaveGroup,
   onGoToAccount,
@@ -262,6 +264,7 @@ export function GroupDetailView({
           onGoToSync={onGoToAccount}
           onSaveFriend={onSaveFriend}
           onDeleteFriend={onDeleteFriend}
+          onMergeFriends={onMergeFriends}
           onCopyText={onCopyText}
           onNotify={onNotify}
         />

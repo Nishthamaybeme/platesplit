@@ -127,6 +127,43 @@ describe('private per-user Friends ledger & Guest/Dummy members', () => {
     ).toBe(false);
   });
 
+  it('sums same-direction debts across groups (Bangalore ₹200 + Agra ₹300 = ₹500) while keeping groups isolated', () => {
+    const bangalore: RoomSnapshotInput = {
+      roomId: 'r_blr',
+      roomName: 'Bangalore',
+      state: {
+        version: 1,
+        friends: [you, friendA, friendC],
+        outings: [simpleOuting('ob1', 'Dinner', 'u_a', ['u_me', 'u_a'], 40000)], // You owe A ₹200
+      },
+    };
+    const agra: RoomSnapshotInput = {
+      roomId: 'r_agr',
+      roomName: 'Agra',
+      state: {
+        version: 1,
+        friends: [you, friendA, friendS],
+        outings: [simpleOuting('oa1', 'Cab', 'u_a', ['u_me', 'u_a'], 60000)], // You owe A ₹300
+      },
+    };
+
+    const myLedger = calculatePersonalFriendBalances([bangalore, agra], { userId: 'me' });
+    const rowA = myLedger.friends.find((f) => f.userId === 'a')!;
+    expect(rowA.netPaise).toBe(-50000); // You owe ₹500 total!
+    expect(rowA.groupBreakdowns.map((g) => ({ name: g.roomName, net: g.netPaise }))).toEqual([
+      { name: 'Bangalore', net: -20000 },
+      { name: 'Agra', net: -30000 },
+    ]);
+    expect(myLedger.totalYouOwePaise).toBe(50000);
+
+    // Friend C (in Bangalore only) never sees Agra or ₹300!
+    const ledgerC = calculatePersonalFriendBalances([bangalore], { userId: 'c' });
+    expect(
+      ledgerC.friends.flatMap((f) => f.groupBreakdowns).some((g) => g.roomId === 'r_agr'),
+    ).toBe(false);
+    expect(ledgerC.friends.some((f) => f.userId === 's')).toBe(false);
+  });
+
   it('upgrades a Guest/Dummy member seamlessly when they later join with verified email', () => {
     const guestWithEmail: Friend = {
       id: 'g_abhinav',

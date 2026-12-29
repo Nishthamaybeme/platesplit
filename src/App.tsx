@@ -8,7 +8,11 @@ import {
   type RoomSnapshotInput,
 } from './domain/friendsLedger';
 import { createId } from './domain/id';
-import { mergeRoomMembersIntoFriends, type ConnectedRoomMember } from './domain/roomSync';
+import {
+  mergeDuplicateFriendInState,
+  mergeRoomMembersIntoFriends,
+  type ConnectedRoomMember,
+} from './domain/roomSync';
 import { createEmptyState, createMeFriend, createSampleState } from './domain/sampleData';
 import {
   parseShareHash,
@@ -703,6 +707,10 @@ export function App() {
     }));
   };
 
+  const handleMergeFriends = (sourceId: string, targetId: string) => {
+    setState((prev) => mergeDuplicateFriendInState(prev, sourceId, targetId));
+  };
+
   const handleCreateOuting = (outing: Outing) => {
     setState((prev) => ({
       ...prev,
@@ -1222,6 +1230,7 @@ export function App() {
               onMarkPairSettled={handleMarkPairSettled}
               onSaveFriend={handleSaveFriend}
               onDeleteFriend={handleDeleteFriend}
+              onMergeFriends={handleMergeFriends}
               onDeleteGroup={
                 activeRoom && authUser ? () => handleDeleteGroup(activeRoom) : undefined
               }
