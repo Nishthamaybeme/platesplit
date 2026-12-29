@@ -201,7 +201,7 @@ export function OutingsListView({
               ? 'Start by adding your friends in Squad, then create your first dinner or brunch bill.'
               : friends.length === 1 && friends[0].isMe
                 ? 'You are in the squad! Add at least one friend to split bills with.'
-                : 'Create an outing to add Veg/Non-Veg items, GST, discounts, and separate cabs.'}
+                : 'Create an outing to split bills equally, by item, by Veg/Non-Veg, or with separate cabs.'}
           </p>
           <button
             type="button"

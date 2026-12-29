@@ -5,6 +5,7 @@ import {
   splitEqually,
 } from './money';
 import type {
+  AllocationMode,
   CabBreakdown,
   CabShareDetail,
   CalculationWarning,
@@ -16,6 +17,31 @@ import type {
   OutingCalculation,
   OutingTransfer,
 } from './types';
+
+export function hasMixedDiet(vegCount: number, nonVegCount: number): boolean {
+  return vegCount > 0 && nonVegCount > 0;
+}
+
+/**
+ * Returns allocation buttons to show when splitting a food item.
+ * When all attendees share the same diet (e.g. an all-Veg group or all-Veg outing),
+ * hide Veg/Non-Veg buttons and show just Split Equally ('all') and Custom ('custom'),
+ * while preserving a legacy explicit tag if the user is editing an older item.
+ */
+export function getAvailableAllocationModes(
+  vegCount: number,
+  nonVegCount: number,
+  currentMode?: AllocationMode,
+): AllocationMode[] {
+  if (hasMixedDiet(vegCount, nonVegCount)) {
+    return ['veg', 'non-veg', 'all', 'custom'];
+  }
+  const modes: AllocationMode[] = ['all', 'custom'];
+  if (currentMode === 'veg' || currentMode === 'non-veg') {
+    modes.splice(1, 0, currentMode);
+  }
+  return modes;
+}
 
 export function makeTransferKey(debtorId: string, creditorId: string): string {
   return `${debtorId}::${creditorId}`;

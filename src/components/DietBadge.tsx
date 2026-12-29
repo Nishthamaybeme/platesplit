@@ -36,7 +36,7 @@ export function DietDot({ tag, size = 'sm' }: { tag: DietaryTag; size?: 'xs' | '
 const ALLOCATION_STYLES: Record<AllocationMode, { label: string; classes: string }> = {
   veg: { label: 'Veg', classes: 'bg-green-50 text-green-800 border-green-200' },
   'non-veg': { label: 'Non-Veg', classes: 'bg-red-50 text-red-800 border-red-200' },
-  all: { label: 'All', classes: 'bg-sky-50 text-sky-800 border-sky-200' },
+  all: { label: 'Equal', classes: 'bg-sky-50 text-sky-800 border-sky-200' },
   custom: { label: 'Custom', classes: 'bg-violet-50 text-violet-800 border-violet-200' },
 };
 

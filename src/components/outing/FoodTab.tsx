@@ -10,7 +10,11 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { getEffectiveDietaryTag } from '../../domain/calculator';
+import {
+  getAvailableAllocationModes,
+  getEffectiveDietaryTag,
+  hasMixedDiet as checkHasMixedDiet,
+} from '../../domain/calculator';
 import { CURRENCY_LIST, formatMoney, type CurrencyCode } from '../../domain/currency';
 import { createId } from '../../domain/id';
 import { computeItemSubtotalPaise } from '../../domain/money';
@@ -50,8 +54,8 @@ interface FoodTabProps {
 const ALLOCATION_MODES: Array<{ id: AllocationMode; label: string; hint: string }> = [
   { id: 'veg', label: 'Veg', hint: 'Only veg attendees' },
   { id: 'non-veg', label: 'Non-Veg', hint: 'Only non-veg' },
-  { id: 'all', label: 'All', hint: 'Everyone attending' },
-  { id: 'custom', label: 'Custom', hint: 'Pick specific people' },
+  { id: 'all', label: 'Split Equally', hint: 'Everyone attending' },
+  { id: 'custom', label: 'Custom', hint: 'Pick names / % / ratio' },
 ];
 
 const DISCOUNT_SCOPES: Array<{ id: DiscountScope; label: string }> = [
@@ -358,6 +362,29 @@ export function FoodTab({
     return `${names[0]} + ${names.length - 1} others`;
   }, [outing.foodItems, outing.payerId, friendsById]);
 
+  const hasMixedDiet = checkHasMixedDiet(
+    calc.vegAttendeeIds.length,
+    calc.nonVegAttendeeIds.length,
+  );
+  const availableAllocationModes = useMemo(() => {
+    const allowed = new Set(
+      getAvailableAllocationModes(
+        calc.vegAttendeeIds.length,
+        calc.nonVegAttendeeIds.length,
+        editingItem ? itemAllocation : undefined,
+      ),
+    );
+    return ALLOCATION_MODES.filter((m) => allowed.has(m.id));
+  }, [calc.vegAttendeeIds.length, calc.nonVegAttendeeIds.length, editingItem, itemAllocation]);
+
+  const dietSummaryText = hasMixedDiet
+    ? `${calc.vegAttendeeIds.length} Veg · ${calc.nonVegAttendeeIds.length} Non-Veg`
+    : calc.vegAttendeeIds.length > 0
+      ? 'All Veg · Equal or Custom split'
+      : calc.nonVegAttendeeIds.length > 0
+        ? 'All Non-Veg · Equal or Custom split'
+        : 'Add attendees';
+
   return (
     <div className="space-y-4 pb-6">
       {/* Collapsible outing details & attendees */}
@@ -376,7 +403,7 @@ export function FoodTab({
                 {outing.attendeeIds.length} Attending · Paid by {foodPayerLabel}
               </p>
               <p className="text-[11px] text-stone-500">
-                {calc.vegAttendeeIds.length} Veg · {calc.nonVegAttendeeIds.length} Non-Veg · Tap to edit
+                {dietSummaryText} · Tap to edit
               </p>
             </div>
           </div>
@@ -993,7 +1020,7 @@ export function FoodTab({
               Assign To
             </span>
             <div className="grid grid-cols-2 gap-2">
-              {ALLOCATION_MODES.map((mode) => {
+              {availableAllocationModes.map((mode) => {
                 const selected = itemAllocation === mode.id;
                 const count =
                   mode.id === 'veg'
@@ -1176,6 +1203,7 @@ export function FoodTab({
         existingItemCount={outing.foodItems.length}
         attendeeIds={outing.attendeeIds}
         friends={friends}
+        dietaryOverrides={outing.dietaryOverrides}
         currency={currency}
         onApplyImport={handleBillImport}
       />

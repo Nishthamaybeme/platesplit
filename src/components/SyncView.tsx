@@ -597,12 +597,15 @@ export function SyncView({
             </section>
           ) : (
             <section className="space-y-3 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-              <form onSubmit={(e) => void handleCreateRoom(e, false)} className="flex gap-2">
+              <p className="text-xs font-medium text-stone-600">
+                Create or open private groups anytime from the <strong>Groups</strong> tab, or enter a friend&apos;s Room ID below.
+              </p>
+              <form onSubmit={(e) => void handleCreateRoom(e, true)} className="flex gap-2">
                 <input
                   type="text"
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}
-                  placeholder="Create room (e.g. Flatmates)"
+                  placeholder="New private group (e.g. Agra)"
                   className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-white px-3 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
                 />
                 <button

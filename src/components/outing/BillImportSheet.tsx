@@ -17,6 +17,10 @@ import {
   Upload,
   Zap,
 } from 'lucide-react';
+import {
+  getAvailableAllocationModes,
+  hasMixedDiet as checkHasMixedDiet,
+} from '../../domain/calculator';
 import { formatMoney, type CurrencyCode } from '../../domain/currency';
 import { createId } from '../../domain/id';
 import { computeItemSubtotalPaise } from '../../domain/money';
@@ -29,6 +33,7 @@ import {
 import type {
   AllocationMode,
   CustomSplitStrategy,
+  DietaryTag,
   Discount,
   DiscountScope,
   FoodItem,
@@ -71,6 +76,7 @@ interface BillImportSheetProps {
   existingItemCount: number;
   attendeeIds: string[];
   friends: Friend[];
+  dietaryOverrides?: Record<string, DietaryTag>;
   currency?: CurrencyCode;
   onApplyImport: (payload: BillImportPayload) => void;
 }
@@ -93,10 +99,20 @@ export function BillImportSheet({
   existingItemCount,
   attendeeIds,
   friends,
+  dietaryOverrides,
   currency = 'INR',
   onApplyImport,
 }: BillImportSheetProps) {
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
+  const vegAttendeeCount = useMemo(
+    () =>
+      attendeeIds.filter(
+        (id) => (dietaryOverrides?.[id] ?? friendsById.get(id)?.dietaryTag ?? 'veg') === 'veg',
+      ).length,
+    [attendeeIds, dietaryOverrides, friendsById],
+  );
+  const nonVegAttendeeCount = attendeeIds.length - vegAttendeeCount;
+  const hasMixedDiet = checkHasMixedDiet(vegAttendeeCount, nonVegAttendeeCount);
   const [customPickerItemId, setCustomPickerItemId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<ImportMode>('upload');
@@ -778,27 +794,33 @@ export function BillImportSheet({
           {mode === 'quick' && (
             <form onSubmit={handleApplyQuickTotals} className="space-y-3.5">
               <p className="text-xs text-stone-600">
-                Don’t want to list every dish? Just drop in the Veg, Non-Veg, and Shared totals from the bill — GST, fees & discounts still split proportionally!
+                {hasMixedDiet
+                  ? 'Don’t want to list every dish? Just drop in the Veg, Non-Veg, and Shared totals from the bill — GST, fees & discounts still split proportionally!'
+                  : 'Just drop in the food bill total to split equally across everyone — GST, fees & discounts still apply proportionally!'}
               </p>
 
               <div className="space-y-2.5">
-                <div>
-                  <label htmlFor="quick-veg" className="mb-1 flex items-center gap-1.5 text-xs font-bold text-green-900">
-                    <DietDot tag="veg" size="xs" /> Veg Dishes Total
-                  </label>
-                  <AmountInput id="quick-veg" currency={currency} ariaLabel="Veg dishes total" valuePaise={quickVegPaise} onChangePaise={setQuickVegPaise} />
-                </div>
+                {hasMixedDiet && (
+                  <>
+                    <div>
+                      <label htmlFor="quick-veg" className="mb-1 flex items-center gap-1.5 text-xs font-bold text-green-900">
+                        <DietDot tag="veg" size="xs" /> Veg Dishes Total
+                      </label>
+                      <AmountInput id="quick-veg" currency={currency} ariaLabel="Veg dishes total" valuePaise={quickVegPaise} onChangePaise={setQuickVegPaise} />
+                    </div>
 
-                <div>
-                  <label htmlFor="quick-nv" className="mb-1 flex items-center gap-1.5 text-xs font-bold text-red-900">
-                    <DietDot tag="non-veg" size="xs" /> Non-Veg Dishes Total
-                  </label>
-                  <AmountInput id="quick-nv" currency={currency} ariaLabel="Non-Veg dishes total" valuePaise={quickNonVegPaise} onChangePaise={setQuickNonVegPaise} />
-                </div>
+                    <div>
+                      <label htmlFor="quick-nv" className="mb-1 flex items-center gap-1.5 text-xs font-bold text-red-900">
+                        <DietDot tag="non-veg" size="xs" /> Non-Veg Dishes Total
+                      </label>
+                      <AmountInput id="quick-nv" currency={currency} ariaLabel="Non-Veg dishes total" valuePaise={quickNonVegPaise} onChangePaise={setQuickNonVegPaise} />
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <label htmlFor="quick-all" className="mb-1 block text-xs font-bold text-sky-900">
-                    Shared / All Dishes Total (breads, drinks, etc.)
+                    {hasMixedDiet ? 'Shared / All Dishes Total (breads, drinks, etc.)' : 'Food Bill Total (Split Equally)'}
                   </label>
                   <AmountInput id="quick-all" currency={currency} ariaLabel="Shared dishes total" valuePaise={quickAllPaise} onChangePaise={setQuickAllPaise} />
                 </div>
@@ -1026,9 +1048,13 @@ export function BillImportSheet({
                       </span>
                     </div>
 
-                    {/* One-tap diet tag toggle (Veg / Non-Veg / All / Custom popup) */}
+                    {/* One-tap split mode toggle (smart Veg/Non-Veg only when group is mixed) */}
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-6">
-                      {(['veg', 'non-veg', 'all', 'custom'] as AllocationMode[]).map((tag) => {
+                      {getAvailableAllocationModes(
+                        vegAttendeeCount,
+                        nonVegAttendeeCount,
+                        item.allocation,
+                      ).map((tag: AllocationMode) => {
                         const selected = item.allocation === tag;
                         const customCount = item.customAttendeeIds?.length ?? 0;
                         return (
@@ -1063,7 +1089,7 @@ export function BillImportSheet({
                                   ? customCount > 0 && selected
                                     ? `Custom · ${customCount}`
                                     : 'Custom'
-                                  : 'All'}
+                                  : 'Split Equally'}
                           </button>
                         );
                       })}

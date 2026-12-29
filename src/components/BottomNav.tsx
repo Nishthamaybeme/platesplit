@@ -1,6 +1,6 @@
-import { Archive, Cloud, ReceiptText, Users, Wallet } from 'lucide-react';
+import { Archive, Cloud, LayoutGrid, Wallet } from 'lucide-react';
 
-export type AppTab = 'outings' | 'balances' | 'squad' | 'sync' | 'backup';
+export type AppTab = 'groups' | 'balances' | 'sync' | 'backup';
 
 interface BottomNavProps {
   activeTab: AppTab;
@@ -9,11 +9,10 @@ interface BottomNavProps {
   isRoomLive?: boolean;
 }
 
-const NAV_ITEMS: Array<{ id: AppTab; label: string; Icon: typeof ReceiptText }> = [
-  { id: 'outings', label: 'Outings', Icon: ReceiptText },
+const NAV_ITEMS: Array<{ id: AppTab; label: string; Icon: typeof LayoutGrid }> = [
+  { id: 'groups', label: 'Groups', Icon: LayoutGrid },
   { id: 'balances', label: 'Balances', Icon: Wallet },
-  { id: 'squad', label: 'Squad', Icon: Users },
-  { id: 'sync', label: 'Sync', Icon: Cloud },
+  { id: 'sync', label: 'Account', Icon: Cloud },
   { id: 'backup', label: 'Backup', Icon: Archive },
 ];
 
@@ -23,7 +22,7 @@ export function BottomNav({ activeTab, onSelect, unpaidCount, isRoomLive = false
       aria-label="Primary"
       className="fixed bottom-0 left-1/2 z-30 w-full max-w-lg -translate-x-1/2 border-t border-[#E6DFD5] bg-white/95 backdrop-blur-md safe-pb md:sticky md:left-0 md:translate-x-0 md:rounded-b-[28px]"
     >
-      <div className="grid grid-cols-5 px-1 pt-1.5">
+      <div className="grid grid-cols-4 px-2 pt-1.5">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (

@@ -1,4 +1,6 @@
 import { createClient, type RealtimeChannel, type SupabaseClient, type User } from '@supabase/supabase-js';
+import { calculateCumulativeBalances } from '../domain/balances';
+import type { CurrencyCode } from '../domain/currency';
 import type { ParsedReceipt } from '../domain/receiptParser';
 import {
   stripViewerFlagsForRemote,
@@ -57,6 +59,17 @@ export interface SyncRoomInfo {
   inviteCode: string;
   name: string;
   memberCount?: number;
+}
+
+export interface RoomCardSummary {
+  outingCount: number;
+  totalSpendPaise: number;
+  unpaidPairsCount: number;
+  unpaidTotalPaise: number;
+  currency: CurrencyCode;
+  mixedCurrencies: boolean;
+  memberPreviewNames: string[];
+  friendCount: number;
 }
 
 export interface UserProfile {
@@ -540,6 +553,45 @@ export async function getMyRooms(): Promise<SyncRoomInfo[]> {
       memberCount: Number(r.member_count ?? 1),
     }),
   );
+}
+
+/**
+ * Fetches lightweight card stats for rooms the signed-in user belongs to.
+ * Supabase RLS (is_room_member) enforces strict isolation per room_id.
+ */
+export async function getRoomSummaries(
+  roomIds: string[],
+): Promise<Record<string, RoomCardSummary>> {
+  const client = getSupabaseClient();
+  if (!client || roomIds.length === 0) return {};
+  const { data, error } = await client
+    .from('room_state')
+    .select('room_id, state_json')
+    .in('room_id', roomIds);
+  if (error || !Array.isArray(data)) return {};
+
+  const out: Record<string, RoomCardSummary> = {};
+  for (const row of data as Array<{ room_id: string; state_json: unknown }>) {
+    if (!row?.room_id || !row.state_json) continue;
+    const parsed = parseAndValidateBackupJson(JSON.stringify(row.state_json));
+    if (!parsed.ok) continue;
+    const s = parsed.state;
+    const balances = calculateCumulativeBalances(s.outings, s.friends);
+    const currencies = Array.from(
+      new Set<CurrencyCode>(s.outings.map((o) => o.currency ?? 'INR')),
+    );
+    out[row.room_id] = {
+      outingCount: s.outings.length,
+      totalSpendPaise: balances.totalGroupSpendPaise,
+      unpaidPairsCount: balances.netPairs.length,
+      unpaidTotalPaise: balances.totalUnpaidPaise,
+      currency: currencies.length === 1 ? currencies[0] : (s.defaultCurrency ?? 'INR'),
+      mixedCurrencies: currencies.length > 1,
+      memberPreviewNames: s.friends.slice(0, 4).map((f) => f.name),
+      friendCount: s.friends.length,
+    };
+  }
+  return out;
 }
 
 export async function getMyProfile(): Promise<UserProfile | null> {

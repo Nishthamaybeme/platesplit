@@ -15,11 +15,12 @@ import type { Friend, Outing, PlateSplitState } from './domain/types';
 import { useTheme } from './hooks/useTheme';
 import {
   acceptRoomInvite,
-  buildRoomInviteUrl,
+  createSyncRoom,
   getMyPendingInvites,
   getMyProfile,
   getMyRooms,
   getRoomMembers,
+  getRoomSummaries,
   getSavedActiveRoom,
   getSupabaseClient,
   isGoogleProviderEnabled,
@@ -33,6 +34,7 @@ import {
   subscribeToRoomState,
   upsertMyProfile,
   type PendingRoomInvite,
+  type RoomCardSummary,
   type RoomPreview,
   type SyncRoomInfo,
   type UserProfile,
@@ -40,10 +42,10 @@ import {
 import { BackupView } from './components/BackupView';
 import { BalancesView } from './components/BalancesView';
 import { BottomNav, type AppTab } from './components/BottomNav';
+import { GroupDetailView, type GroupSubTab } from './components/GroupDetailView';
+import { GroupsView } from './components/GroupsView';
 import { ModalSheet } from './components/ModalSheet';
 import { OutingDetailView } from './components/OutingDetailView';
-import { OutingsListView } from './components/OutingsListView';
-import { SquadView } from './components/SquadView';
 import { SyncView } from './components/SyncView';
 import { Toast } from './components/Toast';
 
@@ -75,7 +77,9 @@ export function App() {
     return saved ?? createSampleState();
   });
 
-  const [activeTab, setActiveTab] = useState<AppTab>('outings');
+  const [activeTab, setActiveTab] = useState<AppTab>('groups');
+  const [insideGroup, setInsideGroup] = useState(false);
+  const [groupSubTab, setGroupSubTab] = useState<GroupSubTab>('outings');
   const [selectedOutingId, setSelectedOutingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -91,6 +95,7 @@ export function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [myRooms, setMyRooms] = useState<SyncRoomInfo[]>([]);
+  const [roomSummaries, setRoomSummaries] = useState<Record<string, RoomCardSummary>>({});
   const [pendingInvites, setPendingInvites] = useState<PendingRoomInvite[]>([]);
   const [pendingRoomPreview, setPendingRoomPreview] = useState<RoomPreview | null>(null);
   const [activeRoom, setActiveRoom] = useState<SyncRoomInfo | null>(() => getSavedActiveRoom());
@@ -98,6 +103,8 @@ export function App() {
   const [pendingInviteCode, setPendingInviteCode] = useState('');
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'live' | 'error'>('idle');
   const [showGooglePrompt, setShowGooglePrompt] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
+  const [groupBusy, setGroupBusy] = useState(false);
   const isApplyingRemoteRef = useRef(false);
   const hydratedRoomIdRef = useRef<string | null>(null);
   const latestMembersRef = useRef<ConnectedRoomMember[]>([]);
@@ -173,20 +180,23 @@ export function App() {
     return () => window.removeEventListener('hashchange', checkHash);
   }, [notify]);
 
-  // On first open when Google OAuth is enabled and not signed in, offer clean 1-tap Google login.
+  // Check Google provider availability & offer 1-tap login on first open.
   useEffect(() => {
     if (authUser) {
       setShowGooglePrompt(false);
       return undefined;
     }
+    let dismissed = false;
     try {
-      if (window.localStorage.getItem('platesplit_google_prompt_dismissed') === '1') return undefined;
+      dismissed = window.localStorage.getItem('platesplit_google_prompt_dismissed') === '1';
     } catch {
-      return undefined;
+      dismissed = false;
     }
     let active = true;
     void isGoogleProviderEnabled().then((enabled) => {
-      if (active && enabled) setShowGooglePrompt(true);
+      if (!active) return;
+      setGoogleEnabled(enabled);
+      if (enabled && !dismissed) setShowGooglePrompt(true);
     });
     return () => {
       active = false;
@@ -251,9 +261,15 @@ export function App() {
     if (pendingInviteCode) {
       void joinSyncRoomByCode(pendingInviteCode, displayName).then((res) => {
         if (res.ok) {
+          hydratedRoomIdRef.current = null;
+          if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
           setActiveRoom(res.room);
           setPendingInviteCode('');
           setPendingRoomPreview(null);
+          setActiveTab('groups');
+          setInsideGroup(true);
+          setGroupSubTab('outings');
+          setSelectedOutingId(null);
           if (res.state) {
             isApplyingRemoteRef.current = true;
             setState({ ...res.state, isSampleData: false });
@@ -261,6 +277,10 @@ export function App() {
               isApplyingRemoteRef.current = false;
             }, 300);
           }
+          void getMyRooms().then((rooms) => {
+            setMyRooms(rooms);
+            void getRoomSummaries(rooms.map((r) => r.id)).then(setRoomSummaries);
+          });
           notify(`Joined "${res.room.name}" — live sync ON!`);
         }
       });
@@ -271,6 +291,7 @@ export function App() {
     if (!authUser) {
       setProfile(null);
       setMyRooms([]);
+      setRoomSummaries({});
       setPendingInvites([]);
       return;
     }
@@ -282,6 +303,11 @@ export function App() {
     setProfile(prof);
     setMyRooms(rooms);
     setPendingInvites(invites);
+    if (rooms.length > 0) {
+      void getRoomSummaries(rooms.map((r) => r.id)).then(setRoomSummaries);
+    } else {
+      setRoomSummaries({});
+    }
     if (!activeRoom && !pendingInviteCode && rooms.length > 0) {
       saveActiveRoom(rooms[0]);
       setActiveRoom(rooms[0]);
@@ -457,8 +483,139 @@ export function App() {
 
   const handleSelectTab = (tab: AppTab) => {
     setActiveTab(tab);
-    if (tab !== 'outings') {
+    setSelectedOutingId(null);
+    if (tab === 'groups') {
+      setInsideGroup(false);
+      if (authUser && myRooms.length > 0) {
+        void getRoomSummaries(myRooms.map((r) => r.id)).then(setRoomSummaries);
+      }
+    }
+  };
+
+  const getCurrentDisplayName = () => {
+    if (profile?.displayName?.trim()) return profile.displayName.trim();
+    const metaName =
+      typeof authUser?.user_metadata?.full_name === 'string'
+        ? authUser.user_metadata.full_name
+        : typeof authUser?.user_metadata?.name === 'string'
+          ? authUser.user_metadata.name
+          : '';
+    return metaName.trim() || authUser?.email?.split('@')[0] || 'You';
+  };
+
+  const switchRoomSafely = (room: SyncRoomInfo) => {
+    if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+    hydratedRoomIdRef.current = null;
+    saveActiveRoom(room);
+    setActiveRoom(room);
+    setSelectedOutingId(null);
+  };
+
+  const handleOpenRoom = (room: SyncRoomInfo) => {
+    switchRoomSafely(room);
+    setGroupSubTab('outings');
+    setInsideGroup(true);
+    setActiveTab('groups');
+  };
+
+  const handleCreateGroupFromHome = async (name: string, includeCurrentLocalData: boolean) => {
+    if (!authUser) return;
+    setGroupBusy(true);
+    try {
+      const displayName = getCurrentDisplayName();
+      if (!profile) {
+        const pRes = await upsertMyProfile({
+          displayName,
+          dietaryTag: state.friends.find((f) => f.isMe)?.dietaryTag ?? 'veg',
+        });
+        if (pRes.ok) setProfile(pRes.profile);
+      }
+      const me: Friend = {
+        id: `u_${authUser.id}`,
+        userId: authUser.id,
+        name: displayName,
+        dietaryTag: state.friends.find((f) => f.isMe)?.dietaryTag ?? 'veg',
+        isPayer: true,
+        isMe: true,
+        ...(authUser.email ? { email: authUser.email } : {}),
+      };
+      const initialState = includeCurrentLocalData
+        ? { ...state, isSampleData: false }
+        : createEmptyState(me);
+
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      hydratedRoomIdRef.current = null;
+
+      const res = await createSyncRoom(name, displayName, initialState);
+      if (!res.ok) {
+        notify(res.error);
+        return;
+      }
+
+      isApplyingRemoteRef.current = true;
+      setState(initialState);
+      window.setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 350);
+
+      setActiveRoom(res.room);
       setSelectedOutingId(null);
+      setInsideGroup(true);
+      setGroupSubTab(includeCurrentLocalData && initialState.outings.length > 0 ? 'outings' : 'members');
+      setActiveTab('groups');
+      await refreshAccountData();
+      notify(`Created private group "${res.room.name}"`);
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleJoinGroupByCode = async (code: string): Promise<boolean> => {
+    if (!authUser) return false;
+    setGroupBusy(true);
+    try {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      hydratedRoomIdRef.current = null;
+      const res = await joinSyncRoomByCode(code, getCurrentDisplayName());
+      if (!res.ok) {
+        notify(res.error);
+        return false;
+      }
+      setActiveRoom(res.room);
+      setSelectedOutingId(null);
+      setInsideGroup(true);
+      setGroupSubTab('outings');
+      setActiveTab('groups');
+      if (res.state) applyRemoteState(res.state);
+      await refreshAccountData();
+      notify(`Joined "${res.room.name}"!`);
+      return true;
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleAcceptPendingInvite = async (inv: PendingRoomInvite) => {
+    if (!authUser) return;
+    setGroupBusy(true);
+    try {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      hydratedRoomIdRef.current = null;
+      const res = await acceptRoomInvite(inv.inviteId, getCurrentDisplayName());
+      if (!res.ok) {
+        notify(res.error);
+        return;
+      }
+      setActiveRoom(res.room);
+      setSelectedOutingId(null);
+      setInsideGroup(true);
+      setGroupSubTab('outings');
+      setActiveTab('groups');
+      if (res.state) applyRemoteState(res.state);
+      await refreshAccountData();
+      notify(`Joined "${res.room.name}"!`);
+    } finally {
+      setGroupBusy(false);
     }
   };
 
@@ -505,7 +662,9 @@ export function App() {
       isSampleData: false,
       outings: [outing, ...prev.outings],
     }));
-    setActiveTab('outings');
+    setActiveTab('groups');
+    setInsideGroup(true);
+    setGroupSubTab('outings');
     setSelectedOutingId(outing.id);
     notify(`Created "${outing.title}"`);
   };
@@ -581,7 +740,9 @@ export function App() {
           : [incomingShare.outing, ...prev.outings],
       };
     });
-    setActiveTab('outings');
+    setActiveTab('groups');
+    setInsideGroup(true);
+    setGroupSubTab('outings');
     setSelectedOutingId(incomingShare.outing.id);
     setIncomingShare(null);
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
@@ -609,29 +770,47 @@ export function App() {
     return result.outingCalculations[incomingShare.outing.id] ?? null;
   }, [incomingShare]);
 
+  const currentGroupDisplayName =
+    activeRoom && authUser
+      ? activeRoom.name
+      : state.isSampleData
+        ? 'Sample Squad'
+        : 'My Group';
+
   const headerTitle =
-    activeTab === 'outings'
+    activeTab === 'groups'
       ? activeOuting
         ? activeOuting.title
-        : 'PlateSplit'
+        : insideGroup
+          ? currentGroupDisplayName
+          : 'PlateSplit'
       : activeTab === 'balances'
         ? 'Balances'
-        : activeTab === 'squad'
-          ? 'Squad'
-          : activeTab === 'sync'
-            ? 'Live Sync'
-            : 'Backup & App';
+        : activeTab === 'sync'
+          ? 'Account'
+          : 'Backup & App';
+
+  const showBackArrow = activeTab === 'groups' && (Boolean(activeOuting) || insideGroup);
 
   return (
     <div className="min-h-dvh bg-[#F4F1EC] md:py-5">
       <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col bg-[#FAF8F5] md:min-h-[calc(100dvh-2.5rem)] md:rounded-[28px] md:border md:border-[#E6DFD5] md:shadow-[0_14px_48px_rgba(28,25,23,0.08)]">
         {/* Sticky top header */}
         <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-[#E6DFD5] bg-[#FAF8F5]/95 px-4 pb-3 backdrop-blur-md safe-pt md:rounded-t-[28px]">
-          {activeTab === 'outings' && activeOuting ? (
+          {showBackArrow ? (
             <button
               type="button"
-              onClick={() => setSelectedOutingId(null)}
-              aria-label="Back to outings"
+              onClick={() => {
+                if (activeOuting) {
+                  setSelectedOutingId(null);
+                } else {
+                  setInsideGroup(false);
+                  if (authUser && myRooms.length > 0) {
+                    void getRoomSummaries(myRooms.map((r) => r.id)).then(setRoomSummaries);
+                  }
+                }
+              }}
+              aria-label={activeOuting ? 'Back to outings' : 'Back to groups'}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E6DFD5] bg-white text-stone-700 transition hover:bg-stone-50"
             >
               <ArrowLeft className="h-4.5 w-4.5" />
@@ -648,9 +827,15 @@ export function App() {
             <h1 className="truncate text-lg font-extrabold tracking-tight text-stone-900">
               {headerTitle}
             </h1>
-            {activeTab === 'outings' && !activeOuting && (
+            {activeTab === 'groups' && !insideGroup && (
               <p className="text-[11px] font-medium text-stone-500">
-                Fair veg/non-veg, GST &amp; cab splits
+                Private groups · equal, custom &amp; Veg/NV splits
+              </p>
+            )}
+            {activeTab === 'groups' && insideGroup && !activeOuting && (
+              <p className="text-[11px] font-medium text-stone-500">
+                {state.friends.length} {state.friends.length === 1 ? 'member' : 'members'} ·{' '}
+                {activeRoom && authUser ? 'Private synced group' : 'Offline on this device'}
               </p>
             )}
           </div>
@@ -668,7 +853,7 @@ export function App() {
 
         {/* Scrollable main content */}
         <main className="flex-1 px-4 pb-24 pt-4 md:pb-6">
-          {pendingInvites.length > 0 && activeTab !== 'sync' && (
+          {pendingInvites.length > 0 && activeTab !== 'sync' && activeTab !== 'groups' && (
             <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5">
               <div className="min-w-0">
                 <p className="truncate text-xs font-bold text-amber-950">
@@ -680,19 +865,7 @@ export function App() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  const inv = pendingInvites[0];
-                  void acceptRoomInvite(inv.inviteId, profile?.displayName ?? '').then((res) => {
-                    if (res.ok) {
-                      setActiveRoom(res.room);
-                      if (res.state) applyRemoteState(res.state);
-                      void refreshAccountData();
-                      notify(`Joined & syncing "${res.room.name}"!`);
-                    } else {
-                      notify(res.error);
-                    }
-                  });
-                }}
+                onClick={() => void handleAcceptPendingInvite(pendingInvites[0])}
                 className="shrink-0 rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-bold text-white"
               >
                 Join &amp; Sync
@@ -700,24 +873,69 @@ export function App() {
             </div>
           )}
 
-          {activeTab === 'outings' && !activeOuting && (
-            <OutingsListView
+          {activeTab === 'groups' && !insideGroup && !activeOuting && (
+            <GroupsView
+              isSignedIn={Boolean(authUser)}
+              googleEnabled={googleEnabled}
+              myRooms={myRooms}
+              roomSummaries={roomSummaries}
+              pendingInvites={pendingInvites}
+              activeRoomId={activeRoom && authUser ? activeRoom.id : null}
+              localFriends={state.friends}
+              localOutings={state.outings}
+              localBalances={balances}
+              defaultCurrency={defaultCurrency}
+              isSampleData={Boolean(state.isSampleData)}
+              busy={groupBusy}
+              onSignInGoogle={() => {
+                void signInWithGoogleOAuth().then((res) => {
+                  if (!res.ok) notify(res.message);
+                });
+              }}
+              onOpenRoom={handleOpenRoom}
+              onOpenLocalGroup={() => {
+                setGroupSubTab('outings');
+                setInsideGroup(true);
+              }}
+              onCreateGroup={handleCreateGroupFromHome}
+              onJoinByCode={handleJoinGroupByCode}
+              onAcceptInvite={handleAcceptPendingInvite}
+              onClearSample={() => {
+                setState(createEmptyState(createMeFriend(authUser?.email)));
+                notify('Cleared sample data — you are added to your new group!');
+              }}
+            />
+          )}
+
+          {activeTab === 'groups' && insideGroup && !activeOuting && (
+            <GroupDetailView
+              groupName={currentGroupDisplayName}
+              activeRoom={activeRoom && authUser ? activeRoom : null}
+              syncStatus={syncStatus}
+              subTab={groupSubTab}
+              onChangeSubTab={setGroupSubTab}
               friends={state.friends}
               outings={state.outings}
               balances={balances}
               defaultCurrency={defaultCurrency}
+              currentUserEmail={authUser?.email}
               isSampleData={Boolean(state.isSampleData)}
               onSelectOuting={(id) => setSelectedOutingId(id)}
               onCreateOuting={handleCreateOuting}
               onClearSample={() => {
                 setState(createEmptyState(createMeFriend(authUser?.email)));
-                notify('Cleared sample data — you are added to your new squad!');
+                notify('Cleared sample data — you are added to your new group!');
               }}
-              onGoToSquad={() => handleSelectTab('squad')}
+              onMarkPairSettled={handleMarkPairSettled}
+              onSaveFriend={handleSaveFriend}
+              onDeleteFriend={handleDeleteFriend}
+              onGoToAccount={() => handleSelectTab('sync')}
+              onCopyText={copyText}
+              onNotify={notify}
             />
           )}
 
-          {activeTab === 'outings' && activeOuting && (
+          {activeTab === 'groups' && activeOuting && (
             <OutingDetailView
               outing={activeOuting}
               friends={state.friends}
@@ -732,40 +950,35 @@ export function App() {
           )}
 
           {activeTab === 'balances' && (
-            <BalancesView
-              friends={state.friends}
-              outings={state.outings}
-              defaultCurrency={defaultCurrency}
-              balances={balances}
-              onMarkPairSettled={handleMarkPairSettled}
-              onOpenOuting={(id) => {
-                setActiveTab('outings');
-                setSelectedOutingId(id);
-              }}
-              onCopyText={copyText}
-              onNotify={notify}
-            />
-          )}
-
-          {activeTab === 'squad' && (
-            <SquadView
-              friends={state.friends}
-              outings={state.outings}
-              activeRoomId={activeRoom && authUser ? activeRoom.id : null}
-              activeRoomCode={activeRoom && authUser ? activeRoom.inviteCode : null}
-              inviteUrl={
-                activeRoom && authUser
-                  ? buildRoomInviteUrl(activeRoom.inviteCode)
-                  : `${window.location.origin}${window.location.pathname}`
-              }
-              currentUserEmail={authUser?.email}
-              isSampleData={Boolean(state.isSampleData)}
-              onGoToSync={() => handleSelectTab('sync')}
-              onSaveFriend={handleSaveFriend}
-              onDeleteFriend={handleDeleteFriend}
-              onCopyText={copyText}
-              onNotify={notify}
-            />
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-3.5 py-2.5 text-xs">
+                <span className="truncate font-semibold text-stone-600">
+                  Group: <strong className="text-stone-900">{currentGroupDisplayName}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('groups')}
+                  className="shrink-0 font-bold text-teal-700 hover:underline"
+                >
+                  Switch group
+                </button>
+              </div>
+              <BalancesView
+                friends={state.friends}
+                outings={state.outings}
+                defaultCurrency={defaultCurrency}
+                balances={balances}
+                onMarkPairSettled={handleMarkPairSettled}
+                onOpenOuting={(id) => {
+                  setActiveTab('groups');
+                  setInsideGroup(true);
+                  setGroupSubTab('outings');
+                  setSelectedOutingId(id);
+                }}
+                onCopyText={copyText}
+                onNotify={notify}
+              />
+            </div>
           )}
 
           {activeTab === 'sync' && (
@@ -782,7 +995,11 @@ export function App() {
               syncStatus={syncStatus}
               onUserChange={setAuthUser}
               onProfileChange={setProfile}
-              onActiveRoomChange={setActiveRoom}
+              onActiveRoomChange={(room) => {
+                if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+                hydratedRoomIdRef.current = null;
+                setActiveRoom(room);
+              }}
               onRoomMembersChange={(members) => {
                 latestMembersRef.current = members;
                 setRoomMembers(members);
@@ -929,7 +1146,9 @@ export function App() {
                     isSampleData: false,
                   });
                   setSelectedOutingId(null);
-                  setActiveTab('outings');
+                  setActiveTab('groups');
+                  setInsideGroup(true);
+                  setGroupSubTab('outings');
                   setIncomingSquad(null);
                   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
                   notify('Loaded shared squad & bills!');
