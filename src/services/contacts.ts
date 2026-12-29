@@ -88,7 +88,13 @@ export function buildInviteMessage(options: {
 export function buildWhatsAppInviteUrl(message: string, phone?: string): string {
   const digits = normalizePhoneDigits(phone);
   const encoded = encodeURIComponent(message);
-  return digits ? `https://wa.me/${digits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  // WhatsApp wa.me/<number> requires a country code (11+ digits, e.g. 919876543210).
+  // For local 10-digit numbers without a country code, open WhatsApp's contact picker
+  // so it never fails with "number isn't on WhatsApp".
+  if (digits.length >= 11) {
+    return `https://wa.me/${digits}?text=${encoded}`;
+  }
+  return `https://wa.me/?text=${encoded}`;
 }
 
 export function buildSmsInviteUrl(message: string, phone?: string): string {

@@ -47,6 +47,7 @@ import {
   shareInviteViaSheet,
 } from '../services/contacts';
 import { triggerBrowserPaymentNotification } from '../services/reminders';
+import { createEmptyState, createMeFriend } from '../domain/sampleData';
 import type { PlateSplitState } from '../domain/types';
 
 interface SyncViewProps {
@@ -110,7 +111,13 @@ export function SyncView({
   const meFriend = state.friends.find((f) => f.isMe);
   const [displayName, setDisplayName] = useState(profile?.displayName ?? meFriend?.name ?? '');
   const [roomName, setRoomName] = useState('');
+  const [newEmptyGroupName, setNewEmptyGroupName] = useState('');
+  const [showNewGroupForm, setShowNewGroupForm] = useState(false);
   const [inviteInput, setInviteInput] = useState(pendingInviteCode);
+  const plainAppUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://nishthamaybeme.github.io/platesplit/';
 
   const [busy, setBusy] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
@@ -367,6 +374,34 @@ export function SyncView({
     saveActiveRoom(null);
     onActiveRoomChange(null);
     onNotify('Disconnected from room (local copy kept)');
+  };
+
+  const handleCreateEmptyRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setBusy(true);
+    setFeedback(null);
+    const freshName = newEmptyGroupName.trim() || 'New Group';
+    const me = createMeFriend(user.email);
+    if (displayName.trim()) me.name = displayName.trim();
+    const freshState = createEmptyState(me);
+
+    const res = await createSyncRoom(freshName, me.name, freshState);
+    if (!res.ok) {
+      setFeedback({ ok: false, text: res.error });
+    } else {
+      onActiveRoomChange(res.room);
+      onApplyRemoteState(freshState);
+      setNewEmptyGroupName('');
+      setShowNewGroupForm(false);
+      await onRefreshAccountData();
+      onNotify(`Created empty group "${res.room.name}"`);
+      setFeedback({
+        ok: true,
+        text: `Brand-new empty group "${res.room.name}" created (code ${res.room.inviteCode})! Your previous groups stay safely saved under Your Existing Rooms.`,
+      });
+    }
+    setBusy(false);
   };
 
   const handleTestNotification = async () => {
@@ -816,13 +851,44 @@ export function SyncView({
                   Share to Contacts
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={handleLeaveRoom}
-                className="w-full rounded-xl border border-red-200 bg-white py-2 text-xs font-bold text-red-700 hover:bg-red-50"
-              >
-                Disconnect Room (Keep Local Copy)
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewGroupForm((v) => !v)}
+                  className="flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-emerald-300 bg-white px-2.5 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Empty Group
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLeaveRoom}
+                  className="min-h-[38px] rounded-xl border border-red-200 bg-white px-2.5 text-xs font-bold text-red-700 hover:bg-red-50"
+                >
+                  Switch / Disconnect
+                </button>
+              </div>
+              {showNewGroupForm && (
+                <form
+                  onSubmit={(e) => void handleCreateEmptyRoom(e)}
+                  className="flex gap-2 rounded-xl border border-emerald-200 bg-white p-2.5"
+                >
+                  <input
+                    type="text"
+                    value={newEmptyGroupName}
+                    onChange={(e) => setNewEmptyGroupName(e.target.value)}
+                    placeholder="e.g. Goa Trip (blank)"
+                    className="min-w-0 flex-1 rounded-lg border border-[#DFD7CC] bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="shrink-0 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Create
+                  </button>
+                </form>
+              )}
             </section>
           ) : (
             <div className="space-y-3">
@@ -872,6 +938,34 @@ export function SyncView({
                     Turn On
                   </button>
                 </form>
+                <div className="mt-2.5 border-t border-stone-100 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowNewGroupForm((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-teal-700 hover:underline"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Or create a blank new group (without copying current bills)
+                  </button>
+                  {showNewGroupForm && (
+                    <form onSubmit={(e) => void handleCreateEmptyRoom(e)} className="mt-2 flex gap-2">
+                      <input
+                        type="text"
+                        value={newEmptyGroupName}
+                        onChange={(e) => setNewEmptyGroupName(e.target.value)}
+                        placeholder="e.g. Goa Trip"
+                        className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 text-xs font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="shrink-0 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white disabled:opacity-50"
+                      >
+                        Create Blank
+                      </button>
+                    </form>
+                  )}
+                </div>
               </section>
 
               <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
@@ -901,6 +995,36 @@ export function SyncView({
           )}
         </>
       )}
+
+      {/* Share Plain App Link (for friends who want their own separate PlateSplit) */}
+      <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+        <div className="flex items-center gap-2">
+          <Share2 className="h-4 w-4 text-teal-700" />
+          <h3 className="text-sm font-bold text-stone-900">Share PlateSplit App (Separate Group)</h3>
+        </div>
+        <p className="mt-1 text-xs leading-relaxed text-stone-500">
+          Use this plain link when a friend wants PlateSplit for <strong>their own separate friends</strong> — it never includes your group&apos;s room code or bills.
+        </p>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <a
+            href={buildWhatsAppInviteUrl(buildInviteMessage({ inviteUrl: plainAppUrl }))}
+            target="_blank"
+            rel="noreferrer"
+            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-800"
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            WhatsApp App Link
+          </a>
+          <button
+            type="button"
+            onClick={() => onCopyText(plainAppUrl, 'Plain app link copied!')}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 text-xs font-bold text-stone-800 hover:bg-stone-100"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Copy Plain Link
+          </button>
+        </div>
+      </section>
 
       {/* Payment Reminders & Push Notifications */}
       <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
