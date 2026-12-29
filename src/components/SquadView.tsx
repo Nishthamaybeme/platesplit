@@ -2,12 +2,11 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Cloud,
-  Contact,
   Copy,
   CreditCard,
+  Link2,
   Mail,
   MessageCircle,
-  MessageSquare,
   Pencil,
   Plus,
   Share2,
@@ -20,10 +19,7 @@ import type { DietaryTag, Friend, Outing } from '../domain/types';
 import {
   buildEmailInviteUrl,
   buildInviteMessage,
-  buildSmsInviteUrl,
   buildWhatsAppInviteUrl,
-  isContactPickerSupported,
-  pickContactsFromDevice,
   shareInviteViaSheet,
 } from '../services/contacts';
 import { saveRoomInviteForFriend } from '../services/supabaseSync';
@@ -65,7 +61,6 @@ export function SquadView({
   const [dietaryTag, setDietaryTag] = useState<DietaryTag>('veg');
   const [isPayer, setIsPayer] = useState(false);
   const [upiId, setUpiId] = useState('');
-  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [isGuest, setIsGuest] = useState(false);
   const [guestNote, setGuestNote] = useState('');
@@ -74,7 +69,6 @@ export function SquadView({
   const [inviteFriend, setInviteFriend] = useState<Friend | null>(null);
   const [snapshotBusy, setSnapshotBusy] = useState(false);
 
-  const contactsSupported = isContactPickerSupported();
   const hasMe = friends.some((f) => f.isMe);
   const vegCount = friends.filter((f) => f.dietaryTag === 'veg').length;
   const nonVegCount = friends.length - vegCount;
@@ -99,7 +93,6 @@ export function SquadView({
     setDietaryTag('veg');
     setIsPayer(true);
     setUpiId('');
-    setPhone('');
     setEmail(currentUserEmail ?? '');
     setIsGuest(false);
     setGuestNote('');
@@ -113,7 +106,6 @@ export function SquadView({
     setDietaryTag('veg');
     setIsPayer(friends.length === 0 && !asGuest);
     setUpiId('');
-    setPhone('');
     setEmail('');
     setIsGuest(asGuest);
     setGuestNote('');
@@ -127,57 +119,31 @@ export function SquadView({
     setDietaryTag(friend.dietaryTag);
     setIsPayer(friend.isPayer);
     setUpiId(friend.upiId ?? '');
-    setPhone(friend.phone ?? '');
     setEmail(friend.email ?? '');
-    setIsGuest(Boolean(friend.isGuest) && !friend.userId);
+    setIsGuest(!friend.userId && (Boolean(friend.isGuest) || !friend.email));
     setGuestNote(friend.guestNote ?? '');
     setError('');
     setModalOpen(true);
-  };
-
-  const handleImportFromContacts = async () => {
-    const res = await pickContactsFromDevice();
-    if (!res.ok) {
-      onNotify(res.message);
-      return;
-    }
-    if (res.contacts.length === 0) return;
-
-    const existingNames = new Set(friends.map((f) => f.name.trim().toLowerCase()));
-    let added = 0;
-    for (const contact of res.contacts) {
-      if (existingNames.has(contact.name.trim().toLowerCase())) continue;
-      existingNames.add(contact.name.trim().toLowerCase());
-      onSaveFriend({
-        id: createId('f'),
-        name: contact.name,
-        dietaryTag: 'veg',
-        isPayer: false,
-        ...(contact.phone ? { phone: contact.phone } : {}),
-        ...(contact.email ? { email: contact.email } : {}),
-      });
-      added += 1;
-    }
-    onNotify(
-      added > 0
-        ? `Imported ${added} contact${added === 1 ? '' : 's'} — tap edit to adjust Veg/NV`
-        : 'Those contacts are already in your squad',
-    );
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setError('Enter a name for your friend.');
+      setError('Enter a name.');
       return;
     }
     const cleanUpi = upiId.trim();
-    const cleanPhone = phone.trim();
-    const cleanEmail = email.trim();
+    const cleanEmail = isGuest ? '' : email.trim().toLowerCase();
     const cleanGuestNote = guestNote.trim();
+
+    if (!editing?.isMe && !editing?.userId && !isGuest && !cleanEmail) {
+      setError('Enter their Gmail to invite them, or switch to Guest / Dummy.');
+      return;
+    }
+
     const effectiveGuest = !editing?.isMe && !editing?.userId && isGuest;
-    onSaveFriend({
+    const nextFriend: Friend = {
       id: editing?.id ?? createId(effectiveGuest ? 'g' : 'f'),
       name: trimmed,
       dietaryTag,
@@ -187,17 +153,31 @@ export function SquadView({
       ...(effectiveGuest ? { isGuest: true } : {}),
       ...(effectiveGuest && cleanGuestNote ? { guestNote: cleanGuestNote } : {}),
       ...(cleanUpi ? { upiId: cleanUpi } : {}),
-      ...(cleanPhone ? { phone: cleanPhone } : {}),
       ...(cleanEmail ? { email: cleanEmail } : {}),
-    });
+    };
+
+    onSaveFriend(nextFriend);
     setModalOpen(false);
-    onNotify(
-      editing
-        ? `Updated ${trimmed}`
-        : effectiveGuest
-          ? `Added guest "${trimmed}" (no app needed)`
-          : `Added ${trimmed} to squad`,
-    );
+
+    const justAddedEmail =
+      !effectiveGuest &&
+      Boolean(cleanEmail) &&
+      activeRoomCode &&
+      (!editing || (!editing.userId && (editing.email ?? '').toLowerCase() !== cleanEmail));
+
+    if (justAddedEmail) {
+      // Offer 1-tap Open Gmail / WhatsApp right after saving (or editing in) a Gmail address
+      setInviteFriend(nextFriend);
+      onNotify(`Invite saved for ${cleanEmail}`);
+    } else {
+      onNotify(
+        editing
+          ? `Updated ${trimmed}`
+          : effectiveGuest
+            ? `Added guest "${trimmed}" (no app needed)`
+            : `Added ${trimmed}`,
+      );
+    }
   };
 
   const outingUsageCount = (friendId: string) =>
@@ -212,7 +192,7 @@ export function SquadView({
     setInviteFriend(friend);
     if (activeRoomId && friend.email) {
       void saveRoomInviteForFriend(activeRoomId, friend).then((ok) => {
-        if (ok) onNotify(`Registered verified email invite for ${friend.name}`);
+        if (ok) onNotify(`Invite ready for ${friend.email}`);
       });
     }
   };
@@ -222,10 +202,10 @@ export function SquadView({
     try {
       const url = await buildFullSquadShareUrl(friends, outings);
       const greeting = friend ? `Hey ${friend.name}! ` : 'Hey! ';
-      const msg = `${greeting}Here is our PlateSplit squad & bills so far:\n${url}\n\nTip: Sign in on the Sync tab to keep edits synced live across both phones!`;
+      const msg = `${greeting}Here is our PlateSplit squad & bills so far:\n${url}\n\nTip: Sign in on the Account tab to keep edits synced across phones!`;
       if (target === 'whatsapp') {
-        window.open(buildWhatsAppInviteUrl(msg, friend?.phone), '_blank', 'noopener,noreferrer');
-        onNotify('Opening WhatsApp with your squad snapshot');
+        window.open(buildWhatsAppInviteUrl(msg), '_blank', 'noopener,noreferrer');
+        onNotify('Opening WhatsApp');
       } else if (target === 'share') {
         const res = await shareInviteViaSheet({
           title: 'PlateSplit Squad Snapshot',
@@ -249,14 +229,14 @@ export function SquadView({
       })
     : '';
 
-  const handleNativeShare = async (friend: Friend) => {
+  const handleNativeShare = async (friend?: Friend) => {
     const text = buildInviteMessage({
-      friendName: friend.name,
+      friendName: friend?.name,
       roomCode: activeRoomCode ?? undefined,
       inviteUrl,
     });
     const outcome = await shareInviteViaSheet({
-      title: 'Join my PlateSplit Squad',
+      title: 'Join my PlateSplit group',
       text,
       url: inviteUrl,
     });
@@ -272,10 +252,10 @@ export function SquadView({
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-              Squad Roster
+              Members
             </p>
             <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-stone-900">
-              {friends.length} {friends.length === 1 ? 'Friend' : 'Friends'}
+              {friends.length} {friends.length === 1 ? 'Person' : 'People'}
             </h2>
           </div>
           <div className="flex shrink-0 flex-col gap-1.5 sm:flex-row">
@@ -285,7 +265,7 @@ export function SquadView({
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.98]"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
-              Add Friend
+              Invite Friend
             </button>
             <button
               type="button"
@@ -310,51 +290,46 @@ export function SquadView({
           </span>
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2 border-t border-stone-100 pt-3">
-          <button
-            type="button"
-            onClick={() => void handleImportFromContacts()}
-            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 text-xs font-bold text-stone-800 transition hover:bg-stone-100"
-          >
-            <Contact className="h-3.5 w-3.5 text-teal-700" />
-            {contactsSupported ? 'Pick Contacts' : 'Contacts Tip'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!activeRoomCode) {
-                const target = friends.find((f) => !f.isMe) ?? null;
-                if (target) setInviteFriend(target);
-                else onGoToSync();
-                return;
-              }
-              const msg = buildInviteMessage({
-                roomCode: activeRoomCode,
-                inviteUrl,
-              });
-              void shareInviteViaSheet({
-                title: 'Join PlateSplit',
-                text: msg,
-                url: inviteUrl,
-              }).then((r) => {
-                if (r === 'unsupported') onCopyText(inviteUrl, 'Room invite link copied!');
-              });
-            }}
-            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-900 transition hover:bg-teal-100"
-          >
-            <Share2 className="h-3.5 w-3.5" />
-            {activeRoomCode ? 'Invite to Room' : 'Sync & Share'}
-          </button>
-        </div>
+        {activeRoomCode ? (
+          <div className="mt-3 grid grid-cols-2 gap-2 border-t border-stone-100 pt-3">
+            <button
+              type="button"
+              onClick={() => void handleNativeShare()}
+              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-900 transition hover:bg-teal-100"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              Share Invite Link
+            </button>
+            <button
+              type="button"
+              onClick={() => onCopyText(inviteUrl, 'Group invite link copied!')}
+              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 text-xs font-bold text-stone-800 transition hover:bg-stone-100"
+            >
+              <Link2 className="h-3.5 w-3.5 text-teal-700" />
+              Copy Link
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3 border-t border-stone-100 pt-3">
+            <button
+              type="button"
+              onClick={onGoToSync}
+              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-900 transition hover:bg-teal-100"
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              Sign in with Google to invite friends
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Prompt to add yourself when existing custom squad has no "You" member */}
       {!hasMe && !isSampleData && friends.length > 0 && (
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50/80 px-4 py-3">
           <div className="min-w-0">
-            <p className="text-xs font-bold text-teal-950">You aren&apos;t in this squad yet</p>
+            <p className="text-xs font-bold text-teal-950">You aren&apos;t in this group yet</p>
             <p className="text-[11px] text-teal-800">
-              Add yourself so every bill splits between you and your friends.
+              Add yourself so bills split between you and your friends.
             </p>
           </div>
           <button
@@ -373,9 +348,9 @@ export function SquadView({
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700">
             <UserPlus className="h-6 w-6" />
           </div>
-          <h3 className="mt-3 text-base font-bold text-stone-900">No squad members yet</h3>
+          <h3 className="mt-3 text-base font-bold text-stone-900">No members yet</h3>
           <p className="mt-1 text-sm text-stone-500">
-            Add friends — or add a <strong>Guest / Dummy</strong> if someone hasn&apos;t downloaded the app yet or brought a +1.
+            Invite friends with their <strong>Gmail</strong>, or add a <strong>Guest / Dummy</strong> if someone isn&apos;t on the app yet.
           </p>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
             <button
@@ -383,8 +358,8 @@ export function SquadView({
               onClick={() => openAdd(false)}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition hover:bg-teal-800"
             >
-              <Plus className="h-4 w-4" />
-              Add First Friend
+              <Mail className="h-4 w-4" />
+              Invite via Gmail
             </button>
             <button
               type="button"
@@ -401,10 +376,13 @@ export function SquadView({
           {friends.map((friend) => {
             const usedIn = outingUsageCount(friend.id);
             const isConfirming = confirmDeleteId === friend.id;
+            const hasPendingEmail = !friend.userId && Boolean(friend.email);
+            const isUnlinkedGuest = !friend.userId && !friend.email;
+
             const subtitle = [
               friend.guestNote || '',
+              friend.email && !friend.userId ? friend.email : '',
               friend.upiId || '',
-              friend.phone || '',
               usedIn > 0 ? `${usedIn} ${usedIn === 1 ? 'outing' : 'outings'}` : '',
             ]
               .filter(Boolean)
@@ -432,7 +410,12 @@ export function SquadView({
                           Synced
                         </span>
                       )}
-                      {!friend.userId && friend.isGuest && (
+                      {hasPendingEmail && (
+                        <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-900">
+                          Invited
+                        </span>
+                      )}
+                      {isUnlinkedGuest && !friend.isMe && (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
                           Guest
                         </span>
@@ -446,7 +429,10 @@ export function SquadView({
                       )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-stone-500">
-                      {subtitle || (friend.isGuest ? 'Guest / dummy — no app needed' : 'No UPI or phone saved')}
+                      {subtitle ||
+                        (isUnlinkedGuest && !friend.isMe
+                          ? 'Guest name only — add Gmail to connect'
+                          : 'No UPI saved')}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-0.5">
@@ -457,8 +443,12 @@ export function SquadView({
                         aria-label={`Invite ${friend.name}`}
                         className="flex h-8 items-center gap-1 rounded-lg bg-emerald-50 px-2 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-100"
                       >
-                        <Share2 className="h-3 w-3" />
-                        Invite
+                        {friend.email ? (
+                          <Mail className="h-3 w-3" />
+                        ) : (
+                          <Share2 className="h-3 w-3" />
+                        )}
+                        {friend.email ? 'Email' : 'Invite'}
                       </button>
                     )}
                     <button
@@ -485,7 +475,7 @@ export function SquadView({
                     <p className="text-xs font-medium text-red-900">
                       {usedIn > 0
                         ? `Used in ${usedIn} outing(s). Remove anyway?`
-                        : `Remove ${friend.name} from squad?`}
+                        : `Remove ${friend.name} from group?`}
                     </p>
                     <div className="flex shrink-0 gap-1.5">
                       <button
@@ -526,14 +516,14 @@ export function SquadView({
               ? 'Edit Member'
               : isGuest
                 ? 'Add Guest / Dummy'
-                : 'Add Friend'
+                : 'Invite Friend'
         }
         subtitle={
           editing?.isMe
-            ? 'Set your name, Veg/Non-Veg default, and UPI ID so friends can pay you.'
+            ? 'Set your name, Veg/Non-Veg default, and optional UPI ID.'
             : isGuest
-              ? 'Add someone without the app (or a +1 friend). You can still invite them later anytime!'
-              : 'Default dietary tag can be overridden per outing if needed.'
+              ? 'Placeholder name only — they won’t sync until you add their Gmail or send an invite link.'
+              : 'Enter their Gmail so this group appears automatically when they sign in.'
         }
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -541,16 +531,22 @@ export function SquadView({
             <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E6DFD5] bg-stone-100 p-1">
               <button
                 type="button"
-                onClick={() => setIsGuest(false)}
+                onClick={() => {
+                  setIsGuest(false);
+                  if (error) setError('');
+                }}
                 className={`min-h-[34px] rounded-lg text-xs font-bold transition ${
                   !isGuest ? 'bg-white text-teal-900 shadow-xs' : 'text-stone-600'
                 }`}
               >
-                Friend (can invite)
+                Invite via Gmail
               </button>
               <button
                 type="button"
-                onClick={() => setIsGuest(true)}
+                onClick={() => {
+                  setIsGuest(true);
+                  if (error) setError('');
+                }}
                 className={`min-h-[34px] rounded-lg text-xs font-bold transition ${
                   isGuest ? 'bg-white text-amber-900 shadow-xs' : 'text-stone-600'
                 }`}
@@ -576,8 +572,29 @@ export function SquadView({
               placeholder={isGuest ? "e.g. Friend's +1" : 'e.g. Meera'}
               className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
             />
-            {error && <p className="mt-1 text-xs font-medium text-red-600">{error}</p>}
           </div>
+
+          {!editing?.isMe && !editing?.userId && !isGuest && (
+            <div>
+              <label htmlFor="friend-email" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+                Friend&apos;s Gmail
+              </label>
+              <input
+                id="friend-email"
+                type="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder="e.g. friend@gmail.com"
+                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              />
+              <p className="mt-1 text-[11px] text-stone-500">
+                They&apos;ll see a pending invite on <strong>Groups</strong> as soon as they sign in with this Gmail — plus you can tap <strong>Email</strong> to send the invite link directly.
+              </p>
+            </div>
+          )}
 
           {!editing?.isMe && !editing?.userId && isGuest && (
             <div>
@@ -641,36 +658,6 @@ export function SquadView({
             />
           </label>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="friend-phone" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
-                Phone <span className="font-medium normal-case text-stone-400">(for WhatsApp/SMS)</span>
-              </label>
-              <input
-                id="friend-phone"
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="e.g. +919876543210"
-                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="friend-email" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
-                Email <span className="font-medium normal-case text-stone-400">(optional)</span>
-              </label>
-              <input
-                id="friend-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="e.g. meera@gmail.com"
-                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
-              />
-            </div>
-          </div>
-
           <div>
             <label htmlFor="friend-upi" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
               UPI ID <span className="font-medium normal-case text-stone-400">(optional)</span>
@@ -685,67 +672,61 @@ export function SquadView({
             />
           </div>
 
+          {error && <p className="text-xs font-semibold text-red-600">{error}</p>}
+
           <button
             type="submit"
             className="min-h-[48px] w-full rounded-xl bg-teal-700 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.99]"
           >
-            {editing ? 'Save Changes' : 'Add to Squad'}
+            {editing ? 'Save Changes' : isGuest ? 'Add Guest / Dummy' : 'Save & Send Invite'}
           </button>
         </form>
       </ModalSheet>
 
-      {/* Invite friend modal */}
+      {/* Invite friend modal (Gmail opens pre-filled share link!) */}
       <ModalSheet
         open={inviteFriend !== null}
         onClose={() => setInviteFriend(null)}
         title={inviteFriend ? `Invite ${inviteFriend.name}` : 'Invite Friend'}
         subtitle={
           activeRoomCode
-            ? `Private live room ${activeRoomCode} — requires verified email sign-in.`
-            : 'Turn on Live Sync first so edits update on both phones.'
+            ? `Room code ${activeRoomCode}`
+            : 'Sign in with Google first to sync across phones.'
         }
       >
         {inviteFriend && activeRoomCode && (
           <div className="space-y-2.5">
             {inviteFriend.email && (
               <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-900">
-                Verified email invite saved for <strong>{inviteFriend.email}</strong> — when they sign in with that email, PlateSplit connects them automatically!
+                Auto-invite saved for <strong>{inviteFriend.email}</strong>. Send them the link below via Gmail or WhatsApp too!
               </p>
             )}
+
             <a
-              href={buildWhatsAppInviteUrl(inviteMsg, inviteFriend.phone)}
+              href={buildEmailInviteUrl(
+                inviteFriend.email ?? '',
+                `Join my PlateSplit group (Code ${activeRoomCode})`,
+                inviteMsg,
+              )}
+              onClick={() => onNotify('Opening email app with invite link')}
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800"
+            >
+              <Mail className="h-4 w-4" />
+              {inviteFriend.email
+                ? `Open Gmail / Email (${inviteFriend.email})`
+                : 'Open Gmail / Email with Share Link'}
+            </a>
+
+            <a
+              href={buildWhatsAppInviteUrl(inviteMsg)}
               target="_blank"
               rel="noreferrer"
               onClick={() => onNotify('Opening WhatsApp invite')}
               className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
             >
               <MessageCircle className="h-4 w-4" />
-              Send Live Invite on WhatsApp {inviteFriend.phone ? `(${inviteFriend.phone})` : ''}
+              Send on WhatsApp
             </a>
-
-            <a
-              href={buildSmsInviteUrl(inviteMsg, inviteFriend.phone)}
-              onClick={() => onNotify('Opening SMS invite')}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-bold text-stone-800 transition hover:bg-stone-50"
-            >
-              <MessageSquare className="h-4 w-4 text-teal-700" />
-              Send via SMS
-            </a>
-
-            {inviteFriend.email && (
-              <a
-                href={buildEmailInviteUrl(
-                  inviteFriend.email,
-                  `Join my PlateSplit squad (Code ${activeRoomCode})`,
-                  inviteMsg,
-                )}
-                onClick={() => onNotify('Opening Email invite')}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-white px-4 text-sm font-bold text-stone-800 transition hover:bg-stone-50"
-              >
-                <Mail className="h-4 w-4 text-teal-700" />
-                Send via Email ({inviteFriend.email})
-              </a>
-            )}
 
             <button
               type="button"
@@ -753,7 +734,7 @@ export function SquadView({
               className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
             >
               <Share2 className="h-4 w-4" />
-              Share via Apps / Contacts
+              Share via Other Apps
             </button>
 
             <button
@@ -762,7 +743,7 @@ export function SquadView({
               className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 px-4 text-xs font-bold text-stone-700 hover:bg-stone-100"
             >
               <Copy className="h-3.5 w-3.5" />
-              Copy Live Invite Link
+              Copy Invite Link
             </button>
           </div>
         )}
@@ -772,7 +753,7 @@ export function SquadView({
             <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-950">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <span>
-                <strong>Live Sync is OFF right now.</strong> Without signing in first, your friend won&apos;t see live updates — pick one option below:
+                Sign in with Google on the <strong>Account</strong> tab first so edits sync automatically across phones.
               </span>
             </div>
 
@@ -785,12 +766,12 @@ export function SquadView({
               className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800"
             >
               <Cloud className="h-4 w-4" />
-              Turn On Live Sync (Best — like Splitwise)
+              Go to Account
             </button>
 
-            <div className="border-t border-stone-100 pt-2.5 space-y-2">
+            <div className="space-y-2 border-t border-stone-100 pt-2.5">
               <p className="text-[11px] font-semibold text-stone-500">
-                Or send a one-time snapshot link carrying your current squad &amp; bills:
+                Or send a one-time snapshot link:
               </p>
               <button
                 type="button"
@@ -799,16 +780,7 @@ export function SquadView({
                 className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
               >
                 <MessageCircle className="h-4 w-4" />
-                {snapshotBusy ? 'Packing link…' : 'Send Squad Snapshot on WhatsApp'}
-              </button>
-              <button
-                type="button"
-                disabled={snapshotBusy}
-                onClick={() => void handleSendSnapshot('copy', inviteFriend)}
-                className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 px-4 text-xs font-bold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                Copy Squad Snapshot Link
+                {snapshotBusy ? 'Packing link…' : 'Send Snapshot on WhatsApp'}
               </button>
             </div>
           </div>
