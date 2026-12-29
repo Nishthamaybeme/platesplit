@@ -2,14 +2,13 @@ import { useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
-  CheckCircle2,
   Copy,
   Download,
+  Loader2,
   Monitor,
   Moon,
   RotateCcw,
   Smartphone,
-  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -22,32 +21,32 @@ import { triggerBrowserPaymentNotification } from '../services/reminders';
 
 interface BackupViewProps {
   state: PlateSplitState;
-  hasActiveSyncedGroup?: boolean;
-  activeGroupName?: string | null;
+  isSignedIn?: boolean;
+  ownedGroupCount?: number;
+  joinedGroupCount?: number;
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onChangeDefaultCurrency: (currency: CurrencyCode) => void;
   canInstallPwa: boolean;
   onInstallPwa: () => void;
   onImportState: (next: PlateSplitState) => void;
-  onLoadSample: () => void;
-  onClearAll: () => void;
+  onClearAllGroups: () => Promise<void>;
   onCopyText: (text: string, label: string) => void;
   onNotify: (msg: string) => void;
 }
 
 export function BackupView({
   state,
-  hasActiveSyncedGroup = false,
-  activeGroupName = null,
+  isSignedIn = false,
+  ownedGroupCount = 0,
+  joinedGroupCount = 0,
   themeMode,
   onChangeThemeMode,
   onChangeDefaultCurrency,
   canInstallPwa,
   onInstallPwa,
   onImportState,
-  onLoadSample,
-  onClearAll,
+  onClearAllGroups,
   onCopyText,
   onNotify,
 }: BackupViewProps) {
@@ -56,6 +55,9 @@ export function BackupView({
   const [importError, setImportError] = useState('');
   const [pendingImport, setPendingImport] = useState<PlateSplitState | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const totalGroups = ownedGroupCount + joinedGroupCount;
 
   const handleDownload = () => {
     const json = exportBackupJson(state);
@@ -110,9 +112,19 @@ export function BackupView({
     );
   };
 
+  const clearConfirmDescription = isSignedIn
+    ? totalGroups > 0
+      ? `This will permanently delete ${ownedGroupCount} group${ownedGroupCount === 1 ? '' : 's'} you created${
+          joinedGroupCount > 0
+            ? `, remove you from ${joinedGroupCount} group${joinedGroupCount === 1 ? '' : 's'} you joined`
+            : ''
+        }, and clear this device.`
+      : 'Clear all friends and outings stored on this device?'
+    : 'Delete all friends and outings stored on this device?';
+
   return (
     <div className="space-y-4 pb-6">
-      {/* Appearance / Theme picker */}
+      {/* 1. Appearance / Theme picker */}
       <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
         <h2 className="text-sm font-bold text-stone-900">Appearance</h2>
         <p className="mt-0.5 text-xs text-stone-500">
@@ -144,7 +156,7 @@ export function BackupView({
         </div>
       </section>
 
-      {/* Default currency */}
+      {/* 2. Default currency */}
       <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
         <label htmlFor="default-currency" className="block text-sm font-bold text-stone-900">
           Default Currency
@@ -169,48 +181,7 @@ export function BackupView({
         </select>
       </section>
 
-      {/* Payment Reminders / Notifications */}
-      <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-        <div className="flex items-center gap-2">
-          <Bell className="h-4 w-4 text-teal-700" />
-          <h3 className="text-sm font-bold text-stone-900">Notifications</h3>
-        </div>
-        <p className="mt-0.5 text-xs text-stone-500">
-          Allow device payment reminders from Balances &amp; Split.
-        </p>
-        <button
-          type="button"
-          onClick={() => {
-            void triggerBrowserPaymentNotification({
-              debtorName: 'Sample Friend',
-              creditorName: 'You',
-              amountFormatted: '₹250',
-              outingTitle: 'PlateSplit Notifications Active',
-            }).then((res) => onNotify(res.message));
-          }}
-          className="mt-3 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 text-xs font-bold text-stone-800 hover:bg-stone-100"
-        >
-          <Bell className="h-3.5 w-3.5" />
-          Enable &amp; Test Notification
-        </button>
-      </section>
-
-      {/* Local storage status */}
-      <div className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
-            <CheckCircle2 className="h-5 w-5" />
-          </div>
-          <div>
-            <h2 className="text-sm font-bold text-stone-900">Saved on this device</h2>
-            <p className="text-xs text-stone-500">
-              {state.friends.length} friends · {state.outings.length} outings stored in localStorage (no backend).
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* PWA Install card */}
+      {/* 3. PWA Install card */}
       <div className="rounded-2xl border border-teal-200 bg-teal-50/70 p-4">
         <div className="flex items-start gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-teal-700 shadow-xs">
@@ -237,165 +208,191 @@ export function BackupView({
         </div>
       </div>
 
-      {/* Export JSON */}
-      <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-        <h3 className="text-sm font-bold text-stone-900">Export JSON Backup</h3>
-        <p className="mt-0.5 text-xs text-stone-500">
-          Save a snapshot of your squad, outings, tax rules, cabs, and paid status.
-        </p>
-        <div className="mt-3 grid grid-cols-2 gap-2">
+      {/* 4. Backup File (Export / Import JSON) */}
+      <section className="space-y-4 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+        <div>
+          <h3 className="text-sm font-bold text-stone-900">Export Backup (.json)</h3>
+          <p className="mt-0.5 text-xs text-stone-500">
+            Downloads a personal copy of your current outings, items, taxes, cabs, and paid status as a file you can keep safe or restore later.
+          </p>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-teal-700 px-3 text-xs font-bold text-white transition hover:bg-teal-800 sm:text-sm"
+            >
+              <Download className="h-4 w-4 shrink-0" />
+              Download JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyJson}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 text-xs font-bold text-stone-700 transition hover:bg-stone-100 sm:text-sm"
+            >
+              <Copy className="h-4 w-4 shrink-0" />
+              Copy JSON
+            </button>
+          </div>
+        </div>
+
+        <div className="border-t border-stone-100 pt-4">
+          <h3 className="text-sm font-bold text-stone-900">Import Backup (.json)</h3>
+          <p className="mt-0.5 text-xs text-stone-500">
+            Restore a `.json` file you exported earlier (or received from a friend) — we validate it before replacing the current view.
+          </p>
+
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
           <button
             type="button"
-            onClick={handleDownload}
-            className="flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-teal-700 px-3 text-xs font-bold text-white transition hover:bg-teal-800 sm:text-sm"
+            onClick={() => fileRef.current?.click()}
+            className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-dashed border-teal-400 bg-teal-50/40 text-sm font-bold text-teal-800 transition hover:bg-teal-50"
           >
-            <Download className="h-4 w-4 shrink-0" />
-            Download JSON
+            <Upload className="h-4 w-4" />
+            Choose Backup .json File
           </button>
-          <button
-            type="button"
-            onClick={handleCopyJson}
-            className="flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 text-xs font-bold text-stone-700 transition hover:bg-stone-100 sm:text-sm"
-          >
-            <Copy className="h-4 w-4 shrink-0" />
-            Copy JSON
-          </button>
+
+          <textarea
+            rows={3}
+            value={pasteText}
+            onChange={(e) => {
+              setPasteText(e.target.value);
+              if (importError) setImportError('');
+              if (pendingImport) setPendingImport(null);
+            }}
+            placeholder="Or paste backup JSON here…"
+            className="mt-3 w-full rounded-xl border border-[#DFD7CC] bg-stone-50 p-3 font-mono text-[11px] text-stone-800 placeholder:text-stone-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+          />
+
+          {pasteText.trim() && !pendingImport && (
+            <button
+              type="button"
+              onClick={() => validateRaw(pasteText)}
+              className="mt-2 min-h-[40px] w-full rounded-xl border border-[#DFD7CC] bg-white text-xs font-bold text-stone-800 transition hover:bg-stone-50"
+            >
+              Validate JSON
+            </button>
+          )}
+
+          {importError && (
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+              <span>{importError}</span>
+            </div>
+          )}
+
+          {pendingImport && (
+            <div className="mt-3 rounded-xl border border-green-200 bg-green-50 p-3">
+              <p className="text-xs font-bold text-green-950">
+                Valid backup ready: {pendingImport.friends.length} friends, {pendingImport.outings.length} outings
+              </p>
+              <p className="mt-0.5 text-[11px] text-green-800">
+                Importing replaces the current group/device view.
+              </p>
+              <div className="mt-2.5 flex gap-2">
+                <button
+                  type="button"
+                  onClick={applyImport}
+                  className="min-h-[38px] flex-1 rounded-lg bg-green-700 px-3 text-xs font-bold text-white hover:bg-green-800"
+                >
+                  Replace Current Data
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingImport(null)}
+                  className="min-h-[38px] rounded-lg bg-white px-3 text-xs font-semibold text-stone-700"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
-      {/* Import JSON */}
+      {/* 5. Notifications (moved toward bottom) */}
       <section className="rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-        <h3 className="text-sm font-bold text-stone-900">Import JSON Backup</h3>
+        <div className="flex items-center gap-2">
+          <Bell className="h-4 w-4 text-teal-700" />
+          <h3 className="text-sm font-bold text-stone-900">Notifications</h3>
+        </div>
         <p className="mt-0.5 text-xs text-stone-500">
-          Choose a backup file or paste JSON below. We validate it before replacing your data.
-        </p>
-
-        <input
-          ref={fileRef}
-          type="file"
-          accept="application/json,.json"
-          onChange={handleFileChange}
-          className="hidden"
-        />
-
-        <button
-          type="button"
-          onClick={() => fileRef.current?.click()}
-          className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-dashed border-teal-400 bg-teal-50/40 text-sm font-bold text-teal-800 transition hover:bg-teal-50"
-        >
-          <Upload className="h-4 w-4" />
-          Choose Backup .json File
-        </button>
-
-        <textarea
-          rows={4}
-          value={pasteText}
-          onChange={(e) => {
-            setPasteText(e.target.value);
-            if (importError) setImportError('');
-            if (pendingImport) setPendingImport(null);
-          }}
-          placeholder='Or paste backup JSON here...'
-          className="mt-3 w-full rounded-xl border border-[#DFD7CC] bg-stone-50 p-3 font-mono text-[11px] text-stone-800 placeholder:text-stone-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20"
-        />
-
-        {pasteText.trim() && !pendingImport && (
-          <button
-            type="button"
-            onClick={() => validateRaw(pasteText)}
-            className="mt-2 min-h-[40px] w-full rounded-xl border border-[#DFD7CC] bg-white text-xs font-bold text-stone-800 transition hover:bg-stone-50"
-          >
-            Validate JSON
-          </button>
-        )}
-
-        {importError && (
-          <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-900">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-            <span>{importError}</span>
-          </div>
-        )}
-
-        {pendingImport && (
-          <div className="mt-3 rounded-xl border border-green-200 bg-green-50 p-3">
-            <p className="text-xs font-bold text-green-950">
-              Valid backup ready: {pendingImport.friends.length} friends, {pendingImport.outings.length} outings
-            </p>
-            <p className="mt-0.5 text-[11px] text-green-800">
-              Importing replaces the current data stored on this device.
-            </p>
-            <div className="mt-2.5 flex gap-2">
-              <button
-                type="button"
-                onClick={applyImport}
-                className="min-h-[38px] flex-1 rounded-lg bg-green-700 px-3 text-xs font-bold text-white hover:bg-green-800"
-              >
-                Replace Current Data
-              </button>
-              <button
-                type="button"
-                onClick={() => setPendingImport(null)}
-                className="min-h-[38px] rounded-lg bg-white px-3 text-xs font-semibold text-stone-700"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Sample & reset */}
-      <section className="space-y-2.5 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-        <h3 className="text-sm font-bold text-stone-900">Sample Data & Reset</h3>
-        <p className="text-[11px] leading-relaxed text-stone-500">
-          {hasActiveSyncedGroup
-            ? <>Clearing data only resets the friends and outings inside <strong>{activeGroupName ?? 'the current group'}</strong> — it does not delete your synced groups.</>
-            : <>Clearing data only resets this device&apos;s local copy — it does not delete synced cloud groups.</>}{' '}
-          To delete or leave a group, open the <strong>Groups</strong> tab and tap its trash/exit icon.
+          Allow device payment reminders when settling balances.
         </p>
         <button
           type="button"
           onClick={() => {
-            onLoadSample();
-            onNotify('Sample squad & outings loaded');
+            void triggerBrowserPaymentNotification({
+              debtorName: 'Sample Friend',
+              creditorName: 'You',
+              amountFormatted: '₹250',
+              outingTitle: 'PlateSplit Notifications Active',
+            }).then((res) => onNotify(res.message));
           }}
-          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 text-sm font-semibold text-stone-800 transition hover:bg-stone-100"
+          className="mt-3 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DFD7CC] bg-stone-50 text-xs font-bold text-stone-800 hover:bg-stone-100"
         >
-          <Sparkles className="h-4 w-4 text-teal-700" />
-          Load Sample Outings
+          <Bell className="h-3.5 w-3.5" />
+          Enable &amp; Test Notification
         </button>
+      </section>
+
+      {/* 6. Clear All Groups / Reset */}
+      <section className="space-y-2.5 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+        <h3 className="text-sm font-bold text-stone-900">
+          {isSignedIn ? 'Clear All Groups' : 'Reset Local Data'}
+        </h3>
+        <p className="text-xs leading-relaxed text-stone-500">
+          {isSignedIn
+            ? 'To remove just one group, use the trash/exit icon next to it in Groups. Use this button only to clear everything at once.'
+            : 'Remove all saved friends and outings from this device.'}
+        </p>
 
         {!confirmReset ? (
           <button
             type="button"
+            disabled={clearing}
             onClick={() => setConfirmReset(true)}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 text-sm font-semibold text-red-800 transition hover:bg-red-100"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 text-sm font-semibold text-red-800 transition hover:bg-red-100 disabled:opacity-50"
           >
             <Trash2 className="h-4 w-4" />
-            {hasActiveSyncedGroup ? 'Clear Current Group Items' : 'Clear All Local Data'}
+            {isSignedIn ? 'Clear All Groups' : 'Clear All Data'}
           </button>
         ) : (
           <div className="rounded-xl border border-red-300 bg-red-50 p-3">
-            <p className="text-xs font-bold text-red-950">
-              {hasActiveSyncedGroup
-                ? `Clear all friends and outings inside "${activeGroupName ?? 'this group'}"? (The group itself stays until you delete it in Groups.)`
-                : 'Delete all friends and outings from this device?'}
-            </p>
+            <p className="text-xs font-bold text-red-950">{clearConfirmDescription}</p>
             <div className="mt-2.5 flex gap-2">
               <button
                 type="button"
+                disabled={clearing}
                 onClick={() => {
-                  onClearAll();
-                  setConfirmReset(false);
-                  onNotify(hasActiveSyncedGroup ? 'Current group cleared' : 'All local data cleared');
+                  setClearing(true);
+                  void onClearAllGroups().finally(() => {
+                    setClearing(false);
+                    setConfirmReset(false);
+                  });
                 }}
-                className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-red-700 px-3 text-xs font-bold text-white"
+                className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-red-700 px-3 text-xs font-bold text-white disabled:opacity-50"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                {hasActiveSyncedGroup ? 'Yes, Clear Group Data' : 'Yes, Clear Everything'}
+                {clearing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                {clearing
+                  ? 'Clearing…'
+                  : isSignedIn
+                    ? 'Yes, Clear Everything'
+                    : 'Yes, Clear Local Data'}
               </button>
               <button
                 type="button"
+                disabled={clearing}
                 onClick={() => setConfirmReset(false)}
                 className="min-h-[38px] rounded-lg bg-white px-3 text-xs font-semibold text-stone-700"
               >

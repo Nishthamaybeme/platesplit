@@ -892,6 +892,50 @@ export function App() {
     }
   };
 
+  const handleClearAllGroups = async () => {
+    setGroupBusy(true);
+    try {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      hydratedRoomIdRef.current = null;
+
+      if (authUser && myRooms.length > 0) {
+        const results = await Promise.all(
+          myRooms.map((r) => (r.isOwner ? deleteSyncRoom(r.id) : leaveSyncRoom(r.id))),
+        );
+        const failed = results.filter((res) => !res.ok).length;
+        saveActiveRoom(null);
+        setActiveRoom(null);
+        setMyRooms([]);
+        setRoomSummaries({});
+        setRoomSnapshots([]);
+        setSelectedOutingId(null);
+        setInsideGroup(false);
+        setActiveTab('groups');
+        isApplyingRemoteRef.current = true;
+        setState(createEmptyState(createMeFriend(authUser.email)));
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 350);
+        if (failed > 0) {
+          await refreshAccountData();
+          notify(`Cleared most groups (${failed} could not be removed)`);
+        } else {
+          notify('All groups & data cleared');
+        }
+        return;
+      }
+
+      saveActiveRoom(null);
+      setActiveRoom(null);
+      setSelectedOutingId(null);
+      setInsideGroup(false);
+      setState(createEmptyState(createMeFriend(authUser?.email)));
+      notify('All data cleared');
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
   const handleAddPersonalFriend = async (params: {
     name: string;
     dietaryTag: DietaryTag;
@@ -1291,8 +1335,9 @@ export function App() {
           {activeTab === 'backup' && (
             <BackupView
               state={state}
-              hasActiveSyncedGroup={Boolean(activeRoom && authUser)}
-              activeGroupName={activeRoom && authUser ? activeRoom.name : null}
+              isSignedIn={Boolean(authUser)}
+              ownedGroupCount={myRooms.filter((r) => r.isOwner).length}
+              joinedGroupCount={myRooms.filter((r) => !r.isOwner).length}
               themeMode={theme.mode}
               onChangeThemeMode={theme.setMode}
               onChangeDefaultCurrency={(nextCurrency) =>
@@ -1304,14 +1349,7 @@ export function App() {
                 setState(next);
                 setSelectedOutingId(null);
               }}
-              onLoadSample={() => {
-                setState(createSampleState());
-                setSelectedOutingId(null);
-              }}
-              onClearAll={() => {
-                setState(createEmptyState(createMeFriend(authUser?.email)));
-                setSelectedOutingId(null);
-              }}
+              onClearAllGroups={handleClearAllGroups}
               onCopyText={copyText}
               onNotify={notify}
             />
