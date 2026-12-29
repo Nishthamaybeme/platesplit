@@ -60,6 +60,28 @@ describe('roomSync — Splitwise-style room member merging', () => {
     expect(res.friends[1].isMe).toBeUndefined();
   });
 
+  it('syncs updated dietaryTag and upiId from profile into room members', () => {
+    const existing: Friend[] = [
+      { id: 'u_uid_abhinav', userId: 'uid_abhinav', name: 'Friend B', dietaryTag: 'veg', isPayer: false },
+    ];
+    const updatedMembers: ConnectedRoomMember[] = [
+      {
+        userId: 'uid_abhinav',
+        displayName: 'Friend B',
+        email: 'b@example.com',
+        role: 'member',
+        dietaryTag: 'non-veg',
+        upiId: 'friendb@upi',
+        joinedAt: '2026-12-29T12:35:59Z',
+      },
+    ];
+    const res = mergeRoomMembersIntoFriends(existing, updatedMembers, 'uid_nishtha');
+    const b = res.friends.find((f) => f.userId === 'uid_abhinav')!;
+    expect(res.changed).toBe(true);
+    expect(b.dietaryTag).toBe('non-veg');
+    expect(b.upiId).toBe('friendb@upi');
+  });
+
   it('strips viewer-local isMe flags before pushing state_json to Supabase', () => {
     const local: PlateSplitState = {
       version: 1,

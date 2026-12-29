@@ -56,11 +56,13 @@ export function mergeRoomMembersIntoFriends(
         !cur.name || cur.name === 'You' ? member.displayName : cur.name;
       const shouldBeMe = member.userId === currentUserId;
       const nextEmail = member.email ?? cur.email;
-      const nextUpi = cur.upiId ?? member.upiId;
+      const nextUpi = member.upiId ?? cur.upiId;
+      const nextDiet = member.dietaryTag ?? cur.dietaryTag;
       if (
         cur.userId !== member.userId ||
         cur.isGuest ||
         cur.name !== nextName ||
+        cur.dietaryTag !== nextDiet ||
         Boolean(cur.isMe) !== shouldBeMe ||
         cur.email !== nextEmail ||
         cur.upiId !== nextUpi
@@ -69,6 +71,7 @@ export function mergeRoomMembersIntoFriends(
           ...cur,
           userId: member.userId,
           name: nextName,
+          dietaryTag: nextDiet,
           isMe: shouldBeMe ? true : undefined,
           ...(nextEmail ? { email: nextEmail } : {}),
           ...(nextUpi ? { upiId: nextUpi } : {}),

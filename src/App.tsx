@@ -48,6 +48,7 @@ import {
 } from './services/supabaseSync';
 import { BackupView } from './components/BackupView';
 import { BottomNav, type AppTab } from './components/BottomNav';
+import { DietDot } from './components/DietBadge';
 import { FriendsView } from './components/FriendsView';
 import { GroupDetailView, type GroupSubTab } from './components/GroupDetailView';
 import { GroupsView } from './components/GroupsView';
@@ -113,6 +114,11 @@ export function App() {
   const [showGooglePrompt, setShowGooglePrompt] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
   const [groupBusy, setGroupBusy] = useState(false);
+  const [profileSetupOpen, setProfileSetupOpen] = useState(false);
+  const [profileSetupName, setProfileSetupName] = useState('');
+  const [profileSetupDiet, setProfileSetupDiet] = useState<DietaryTag | null>(null);
+  const [profileSetupUpi, setProfileSetupUpi] = useState('');
+  const [profileSetupBusy, setProfileSetupBusy] = useState(false);
   const isApplyingRemoteRef = useRef(false);
   const hydratedRoomIdRef = useRef<string | null>(null);
   const latestMembersRef = useRef<ConnectedRoomMember[]>([]);
@@ -262,9 +268,31 @@ export function App() {
       return prev;
     });
 
-    void upsertMyProfile({ displayName }).then((res) => {
-      if (res.ok) setProfile(res.profile);
+    // Load existing profile without overwriting saved diet/UPI; only create on first sign-in.
+    void getMyProfile().then((existing) => {
+      if (existing) {
+        setProfile(existing);
+        setProfileSetupName(existing.displayName || displayName);
+        setProfileSetupUpi(existing.upiId ?? '');
+      } else {
+        void upsertMyProfile({ displayName }).then((res) => {
+          if (res.ok) setProfile(res.profile);
+        });
+      }
     });
+
+    // Ask newly signed-in users (or existing users who never picked) for Veg vs Non-Veg once.
+    try {
+      const confirmed = window.localStorage.getItem(`platesplit_diet_confirmed_${authUser.id}`) === '1';
+      if (!confirmed) {
+        setProfileSetupName(displayName);
+        setProfileSetupDiet(null);
+        setProfileSetupUpi('');
+        setProfileSetupOpen(true);
+      }
+    } catch {
+      // ignore
+    }
 
     if (pendingInviteCode) {
       void joinSyncRoomByCode(pendingInviteCode, displayName).then((res) => {
@@ -583,7 +611,7 @@ export function App() {
       setGroupSubTab(includeCurrentLocalData && initialState.outings.length > 0 ? 'outings' : 'members');
       setActiveTab('groups');
       await refreshAccountData();
-      notify(`Created private group "${res.room.name}"`);
+      notify(`Created group "${res.room.name}"`);
     } finally {
       setGroupBusy(false);
     }
@@ -940,8 +968,8 @@ export function App() {
       await refreshAccountData();
       notify(
         params.isGuest
-          ? `Private 1-on-1 created with guest "${params.name}"`
-          : `Private 1-on-1 created with ${params.name}`,
+          ? `Added guest "${params.name}"`
+          : `Added ${params.name}`,
       );
     } finally {
       setGroupBusy(false);
@@ -1049,13 +1077,12 @@ export function App() {
             </h1>
             {activeTab === 'groups' && !insideGroup && (
               <p className="text-[11px] font-medium text-stone-500">
-                Private groups · equal, custom &amp; Veg/NV splits
+                Split bills fairly
               </p>
             )}
             {activeTab === 'groups' && insideGroup && !activeOuting && (
               <p className="text-[11px] font-medium text-stone-500">
-                {state.friends.length} {state.friends.length === 1 ? 'member' : 'members'} ·{' '}
-                {activeRoom && authUser ? 'Private synced group' : 'Offline on this device'}
+                {state.friends.length} {state.friends.length === 1 ? 'member' : 'members'}
               </p>
             )}
           </div>
@@ -1213,7 +1240,24 @@ export function App() {
               pendingInviteCode={pendingInviteCode}
               syncStatus={syncStatus}
               onUserChange={setAuthUser}
-              onProfileChange={setProfile}
+              onProfileChange={(nextProfile) => {
+                setProfile(nextProfile);
+                if (nextProfile && authUser) {
+                  setState((prev) => ({
+                    ...prev,
+                    friends: prev.friends.map((f) =>
+                      f.userId === authUser.id || f.isMe
+                        ? {
+                            ...f,
+                            name: nextProfile.displayName,
+                            dietaryTag: nextProfile.dietaryTag,
+                            ...(nextProfile.upiId ? { upiId: nextProfile.upiId } : {}),
+                          }
+                        : f,
+                    ),
+                  }));
+                }
+              }}
               onActiveRoomChange={(room) => {
                 if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
                 hydratedRoomIdRef.current = null;
@@ -1422,6 +1466,123 @@ export function App() {
             Continue offline for now
           </button>
         </div>
+      </ModalSheet>
+
+      <ModalSheet
+        open={profileSetupOpen && Boolean(authUser) && !incomingShare && !incomingSquad}
+        onClose={() => setProfileSetupOpen(false)}
+        title="Quick profile setup"
+        subtitle="Pick your preference so bills split accurately. You can edit this anytime in Account."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!authUser || !profileSetupDiet) return;
+            const chosenName = profileSetupName.trim() || getCurrentDisplayName();
+            setProfileSetupBusy(true);
+            void upsertMyProfile({
+              displayName: chosenName,
+              dietaryTag: profileSetupDiet,
+              upiId: profileSetupUpi.trim() || undefined,
+            }).then((res) => {
+              setProfileSetupBusy(false);
+              if (!res.ok) {
+                notify(res.error);
+                return;
+              }
+              try {
+                window.localStorage.setItem(`platesplit_diet_confirmed_${authUser.id}`, '1');
+              } catch {
+                // ignore
+              }
+              setProfile(res.profile);
+              setState((prev) => ({
+                ...prev,
+                friends: prev.friends.map((f) =>
+                  f.userId === authUser.id || f.isMe
+                    ? {
+                        ...f,
+                        name: res.profile.displayName,
+                        dietaryTag: res.profile.dietaryTag,
+                        ...(res.profile.upiId ? { upiId: res.profile.upiId } : {}),
+                      }
+                    : f,
+                ),
+              }));
+              setProfileSetupOpen(false);
+              notify(`Saved (${profileSetupDiet === 'veg' ? 'Veg' : 'Non-Veg'})`);
+            });
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label htmlFor="setup-name" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+              Your Name
+            </label>
+            <input
+              id="setup-name"
+              type="text"
+              required
+              value={profileSetupName}
+              onChange={(e) => setProfileSetupName(e.target.value)}
+              className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+              Are you Veg or Non-Veg?
+            </span>
+            <div className="grid grid-cols-2 gap-2.5">
+              {(['veg', 'non-veg'] as DietaryTag[]).map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setProfileSetupDiet(tag)}
+                  className={`flex min-h-[50px] items-center justify-center gap-2 rounded-xl border text-sm font-bold transition ${
+                    profileSetupDiet === tag
+                      ? tag === 'veg'
+                        ? 'border-green-600 bg-green-50 text-green-900 ring-2 ring-green-600/20'
+                        : 'border-red-600 bg-red-50 text-red-900 ring-2 ring-red-600/20'
+                      : 'border-[#DFD7CC] bg-white text-stone-700 hover:bg-stone-50'
+                  }`}
+                >
+                  <DietDot tag={tag} size="sm" />
+                  {tag === 'veg' ? 'Veg' : 'Non-Veg'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="setup-upi" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+              UPI ID <span className="font-medium normal-case text-stone-400">(optional)</span>
+            </label>
+            <input
+              id="setup-upi"
+              type="text"
+              value={profileSetupUpi}
+              onChange={(e) => setProfileSetupUpi(e.target.value)}
+              placeholder="name@okhdfcbank"
+              className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 focus:border-teal-600 focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={!profileSetupDiet || profileSetupBusy}
+            className="min-h-[48px] w-full rounded-xl bg-teal-700 text-sm font-bold text-white shadow-sm hover:bg-teal-800 disabled:opacity-45"
+          >
+            {profileSetupBusy ? 'Saving…' : 'Save & Continue'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfileSetupOpen(false)}
+            className="w-full py-1 text-xs font-semibold text-stone-500 hover:text-stone-800"
+          >
+            Remind me later
+          </button>
+        </form>
       </ModalSheet>
 
       <Toast message={toast} />

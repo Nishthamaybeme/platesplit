@@ -4,7 +4,6 @@ import {
   ChevronRight,
   ExternalLink,
   Loader2,
-  Lock,
   Plus,
   Search,
   UserCheck,
@@ -105,9 +104,8 @@ export function FriendsView({
       <div className="overflow-hidden rounded-2xl bg-gradient-to-br from-teal-700 to-teal-900 p-4 text-white shadow-[0_8px_24px_rgba(15,118,110,0.22)]">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-teal-200">
-              <Lock className="h-3 w-3" />
-              Private To You Only
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-200">
+              Overall Balance
             </p>
             <p className="mt-1 text-2xl font-extrabold tracking-tight tabular-nums">
               {ledger.mixedCurrencies
@@ -119,7 +117,7 @@ export function FriendsView({
                     : `-${formatMoney(Math.abs(ledger.netOverallPaise), c)}`}
             </p>
             <p className="mt-0.5 text-[11px] font-medium text-teal-100/90">
-              Only shows what <strong>you</strong> owe or are owed across your groups.
+              Across your groups
             </p>
           </div>
           <button
@@ -286,14 +284,6 @@ export function FriendsView({
         </ul>
       )}
 
-      {/* Privacy reassurance footnote */}
-      <p className="flex items-start gap-1.5 px-1 text-[11px] leading-relaxed text-stone-500">
-        <Lock className="mt-0.5 h-3 w-3 shrink-0 text-stone-400" />
-        <span>
-          Strictly private: you only see people and balances from groups <strong>you</strong> are in. Others never see your Friends list or third-party debts.
-        </span>
-      </p>
-
       {/* Friend breakdown modal */}
       <ModalSheet
         open={selected !== null}
@@ -398,7 +388,7 @@ export function FriendsView({
         title="Add Friend"
         subtitle={
           isSignedIn
-            ? 'Creates a private 1-on-1 group only you can see (and invite them later if you want).'
+            ? 'Creates a 1-on-1 group (you can invite them later anytime).'
             : 'Adds this friend or guest to your group on this device.'
         }
       >

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
-  Check,
   Copy,
   Link2,
   Loader2,
   LogOut,
   MessageCircle,
+  Pencil,
   Plus,
   RefreshCw,
   Share2,
@@ -13,8 +13,8 @@ import {
 import type { User } from '@supabase/supabase-js';
 import { createEmptyState } from '../domain/sampleData';
 import type { ConnectedRoomMember } from '../domain/roomSync';
-import type { PlateSplitState } from '../domain/types';
-import { AvatarBadge } from './DietBadge';
+import type { DietaryTag, PlateSplitState } from '../domain/types';
+import { AvatarBadge, DietDot } from './DietBadge';
 import {
   buildInviteMessage,
   buildWhatsAppInviteUrl,
@@ -108,6 +108,10 @@ export function SyncView({
   const [joinCode, setJoinCode] = useState(pendingInviteCode);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileNameDraft, setProfileNameDraft] = useState('');
+  const [profileDietDraft, setProfileDietDraft] = useState<DietaryTag>('veg');
+  const [profileUpiDraft, setProfileUpiDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -303,6 +307,38 @@ export function SyncView({
 
   const displayName = getGoogleDisplayName(user, profile);
 
+  const openEditProfile = () => {
+    setProfileNameDraft(displayName);
+    setProfileDietDraft(profile?.dietaryTag ?? state.friends.find((f) => f.isMe)?.dietaryTag ?? 'veg');
+    setProfileUpiDraft(profile?.upiId ?? state.friends.find((f) => f.isMe)?.upiId ?? '');
+    setEditingProfile(true);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setBusy(true);
+    setFeedback(null);
+    const res = await upsertMyProfile({
+      displayName: profileNameDraft.trim() || displayName,
+      dietaryTag: profileDietDraft,
+      upiId: profileUpiDraft.trim() || undefined,
+    });
+    if (res.ok) {
+      try {
+        window.localStorage.setItem(`platesplit_diet_confirmed_${user.id}`, '1');
+      } catch {
+        // ignore
+      }
+      onProfileChange(res.profile);
+      setEditingProfile(false);
+      onNotify(`Profile updated (${profileDietDraft === 'veg' ? 'Veg' : 'Non-Veg'})`);
+    } else {
+      setFeedback({ ok: false, text: res.error });
+    }
+    setBusy(false);
+  };
+
   return (
     <div className="space-y-4 pb-6">
       {/* NOT SIGNED IN: Ultra-clean single Sign-In card */}
@@ -425,20 +461,127 @@ export function SyncView({
       {/* SIGNED IN: Clean Profile Strip + Active Room ID + Share */}
       {user && (
         <>
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-4 py-3 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-stone-900">{displayName}</p>
-              <p className="truncate text-xs text-stone-500">{user.email}</p>
+          <div className="rounded-2xl border border-[#E6DFD5] bg-white px-4 py-3.5 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AvatarBadge name={displayName} seed={user.id} size="md" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="truncate text-sm font-bold text-stone-900">{displayName}</p>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        (profile?.dietaryTag ?? 'veg') === 'non-veg'
+                          ? 'border-red-200 bg-red-50 text-red-800'
+                          : 'border-green-200 bg-green-50 text-green-800'
+                      }`}
+                    >
+                      <DietDot tag={profile?.dietaryTag ?? 'veg'} size="xs" />
+                      {(profile?.dietaryTag ?? 'veg') === 'non-veg' ? 'Non-Veg' : 'Veg'}
+                    </span>
+                  </div>
+                  <p className="truncate text-xs text-stone-500">
+                    {user.email}
+                    {profile?.upiId ? ` · ${profile.upiId}` : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => (editingProfile ? setEditingProfile(false) : openEditProfile())}
+                  aria-label="Edit profile"
+                  title="Edit profile & Veg/Non-Veg"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#DFD7CC] bg-stone-50 text-stone-600 hover:bg-stone-100"
+                >
+                  <Pencil className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSignOut()}
+                  aria-label="Sign out"
+                  title="Sign out"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#DFD7CC] bg-stone-50 text-stone-600 hover:bg-stone-100"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleSignOut()}
-              aria-label="Sign out"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#DFD7CC] bg-stone-50 text-stone-600 hover:bg-stone-100"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
+
+            {editingProfile && (
+              <form
+                onSubmit={(e) => void handleSaveProfile(e)}
+                className="mt-3.5 space-y-3 border-t border-stone-100 pt-3.5"
+              >
+                <div>
+                  <label htmlFor="prof-name" className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                    Display Name
+                  </label>
+                  <input
+                    id="prof-name"
+                    type="text"
+                    required
+                    value={profileNameDraft}
+                    onChange={(e) => setProfileNameDraft(e.target.value)}
+                    className="w-full rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                    Default Diet
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['veg', 'non-veg'] as DietaryTag[]).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setProfileDietDraft(tag)}
+                        className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl border text-sm font-bold transition ${
+                          profileDietDraft === tag
+                            ? tag === 'veg'
+                              ? 'border-green-600 bg-green-50 text-green-900'
+                              : 'border-red-600 bg-red-50 text-red-900'
+                            : 'border-[#DFD7CC] bg-white text-stone-600'
+                        }`}
+                      >
+                        <DietDot tag={tag} size="sm" />
+                        {tag === 'veg' ? 'Veg' : 'Non-Veg'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="prof-upi" className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                    UPI ID <span className="font-medium normal-case text-stone-400">(optional)</span>
+                  </label>
+                  <input
+                    id="prof-upi"
+                    type="text"
+                    value={profileUpiDraft}
+                    onChange={(e) => setProfileUpiDraft(e.target.value)}
+                    placeholder="name@okhdfcbank"
+                    className="w-full rounded-xl border border-[#DFD7CC] bg-stone-50 px-3 py-2 text-sm font-medium text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProfile(false)}
+                    className="min-h-[40px] flex-1 rounded-xl border border-[#DFD7CC] bg-white text-xs font-semibold text-stone-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="min-h-[40px] flex-1 rounded-xl bg-teal-700 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    {busy ? 'Saving…' : 'Save Profile'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
 
           {pendingInvites.length > 0 && (
@@ -468,10 +611,11 @@ export function SyncView({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <p className="truncate text-sm font-bold text-emerald-950">{activeRoom.name}</p>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-800">
-                      <Check className="h-2.5 w-2.5" />
-                      {syncStatus === 'syncing' ? 'Syncing' : 'Live'}
-                    </span>
+                    {syncStatus === 'syncing' && (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                        Syncing…
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 font-mono text-2xl font-extrabold tracking-widest text-emerald-950">
                     {activeRoom.inviteCode}
@@ -598,14 +742,14 @@ export function SyncView({
           ) : (
             <section className="space-y-3 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-[0_2px_10px_rgba(28,25,23,0.04)]">
               <p className="text-xs font-medium text-stone-600">
-                Create or open private groups anytime from the <strong>Groups</strong> tab, or enter a friend&apos;s Room ID below.
+                Create or open groups anytime from the <strong>Groups</strong> tab, or enter a friend&apos;s Room ID below.
               </p>
               <form onSubmit={(e) => void handleCreateRoom(e, true)} className="flex gap-2">
                 <input
                   type="text"
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}
-                  placeholder="New private group (e.g. Agra)"
+                  placeholder="New group (e.g. Agra)"
                   className="min-w-0 flex-1 rounded-xl border border-[#DFD7CC] bg-white px-3 py-2.5 text-sm font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
                 />
                 <button

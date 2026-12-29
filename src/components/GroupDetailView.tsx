@@ -1,9 +1,7 @@
 import { useState } from 'react';
 import {
-  Check,
   Copy,
   Link2,
-  Lock,
   LogOut,
   MessageCircle,
   ReceiptText,
@@ -47,7 +45,7 @@ interface GroupDetailViewProps {
 }
 
 export function GroupDetailView({
-  groupName,
+  groupName: _groupName,
   activeRoom,
   syncStatus,
   subTab,
@@ -80,37 +78,30 @@ export function GroupDetailView({
 
   return (
     <div className="space-y-3.5">
-      {/* Compact private group status & quick invite strip */}
+      {/* Compact group invite & actions strip */}
       <div className="rounded-2xl border border-[#E6DFD5] bg-white px-3.5 py-2.5 shadow-[0_1px_6px_rgba(28,25,23,0.03)]">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-              {activeRoom ? (
-                <>
-                  <Check className="h-2.5 w-2.5" />
-                  {syncStatus === 'syncing' ? 'Syncing' : 'Live'}
-                </>
-              ) : (
-                'Offline'
-              )}
+          {activeRoom ? (
+            <button
+              type="button"
+              onClick={() => onCopyText(activeRoom.inviteCode, 'Room code copied')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-stone-100 px-2.5 py-1 text-[11px] font-semibold text-stone-600 hover:bg-stone-200"
+              title="Copy room code"
+            >
+              <span>Code</span>
+              <span className="font-mono font-extrabold text-stone-900">
+                {activeRoom.inviteCode}
+              </span>
+              <Copy className="h-3 w-3 text-stone-500" />
+            </button>
+          ) : (
+            <span className="text-xs font-semibold text-stone-500">
+              {syncStatus === 'syncing' ? 'Syncing…' : 'Offline on this device'}
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-stone-500">
-              <Lock className="h-3 w-3" />
-              {groupName}
-            </span>
-          </div>
+          )}
 
           {activeRoom && (
             <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onCopyText(activeRoom.inviteCode, 'Room code copied')}
-                className="inline-flex items-center gap-1 rounded-lg bg-stone-100 px-2 py-1 font-mono text-[11px] font-extrabold text-stone-700 hover:bg-stone-200"
-                title="Copy room code"
-              >
-                {activeRoom.inviteCode}
-                <Copy className="h-2.5 w-2.5" />
-              </button>
               <a
                 href={buildWhatsAppInviteUrl(
                   buildInviteMessage({
