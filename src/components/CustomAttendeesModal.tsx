@@ -28,13 +28,12 @@ interface CustomAttendeesModalProps {
 const STRATEGIES: Array<{ id: CustomSplitStrategy; label: string }> = [
   { id: 'equal', label: 'Equal' },
   { id: 'percent', label: '%' },
-  { id: 'ratio', label: 'Ratio' },
   { id: 'exact', label: 'Exact' },
 ];
 
 /**
  * Popup picker opened when selecting "Custom" on a food item.
- * Supports Equal, Percentage (%), Ratio weights (e.g. 2:1:1), and Exact amounts.
+ * Supports Equal, Percentage (%), and Exact amounts.
  */
 export function CustomAttendeesModal({
   open,
@@ -58,8 +57,8 @@ export function CustomAttendeesModal({
       const valid = initialSelectedIds.filter((id) => attendeeIds.includes(id));
       const ids = valid.length > 0 ? valid : [...attendeeIds];
       setSelected(ids);
-      setStrategy(initialStrategy);
-      if (initialValues && Object.keys(initialValues).length > 0) {
+      setStrategy(initialStrategy === 'ratio' ? 'equal' : initialStrategy);
+      if (initialValues && Object.keys(initialValues).length > 0 && initialStrategy !== 'ratio') {
         setValues({ ...initialValues });
       } else {
         setValues({});
@@ -85,13 +84,6 @@ export function CustomAttendeesModal({
       });
       return seeded;
     }
-    if (nextStrategy === 'ratio') {
-      const seeded: Record<string, number> = {};
-      ids.forEach((id) => {
-        seeded[id] = 1;
-      });
-      return seeded;
-    }
     return splitEqually(lineSubtotalPaise, ids);
   };
 
@@ -104,13 +96,9 @@ export function CustomAttendeesModal({
   };
 
   const toggle = (id: string) => {
-    setSelected((prev) => {
-      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
-      if (strategy === 'ratio' && !prev.includes(id) && (values[id] ?? 0) <= 0) {
-        setValues((v) => ({ ...v, [id]: 1 }));
-      }
-      return next;
-    });
+    setSelected((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
   };
 
   const totalPercent = useMemo(
@@ -119,10 +107,6 @@ export function CustomAttendeesModal({
   );
   const totalExact = useMemo(
     () => selected.reduce((sum, id) => sum + Math.max(0, Math.round(values[id] ?? 0)), 0),
-    [selected, values],
-  );
-  const totalRatio = useMemo(
-    () => selected.reduce((sum, id) => sum + Math.max(0, Number(values[id]) || 0), 0),
     [selected, values],
   );
 
@@ -149,12 +133,6 @@ export function CustomAttendeesModal({
         text: ok
           ? `Total: 100% ✓`
           : `Total: ${totalPercent.toFixed(1)}% (target 100% — calculator will normalize or warn)`,
-      };
-    }
-    if (strategy === 'ratio') {
-      return {
-        ok: totalRatio > 0,
-        text: totalRatio > 0 ? `Total parts: ${totalRatio}` : 'Enter weights > 0 for at least one person',
       };
     }
     if (strategy === 'exact') {
@@ -199,7 +177,7 @@ export function CustomAttendeesModal({
     >
       <div className="space-y-3.5">
         {/* Split strategy switcher */}
-        <div className="grid grid-cols-4 gap-1 rounded-xl border border-[#E6DFD5] bg-stone-100 p-1">
+        <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#E6DFD5] bg-stone-100 p-1">
           {STRATEGIES.map((s) => {
             const active = strategy === s.id;
             return (
@@ -330,7 +308,7 @@ export function CustomAttendeesModal({
                             type="number"
                             step="any"
                             min="0"
-                            aria-label={`${strategy === 'percent' ? 'Percent' : 'Ratio'} for ${friend?.name ?? 'person'}`}
+                            aria-label={`Percent for ${friend?.name ?? 'person'}`}
                             value={values[id] ?? ''}
                             onChange={(e) => {
                               const parsed = Number.parseFloat(e.target.value);
@@ -342,9 +320,7 @@ export function CustomAttendeesModal({
                             placeholder="0"
                             className="w-24 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-bold tabular-nums text-stone-900 focus:border-violet-600 focus:outline-none"
                           />
-                          <span className="text-xs font-bold text-violet-800">
-                            {strategy === 'percent' ? '%' : 'part(s)'}
-                          </span>
+                          <span className="text-xs font-bold text-violet-800">%</span>
                         </>
                       )}
                     </div>
@@ -369,7 +345,7 @@ export function CustomAttendeesModal({
             onClick={handleConfirm}
             className="min-h-[46px] flex-1 rounded-xl bg-teal-700 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 disabled:opacity-45"
           >
-            Done ({selected.length} · {strategy === 'equal' ? 'Equal' : strategy === 'percent' ? '%' : strategy === 'ratio' ? 'Ratio' : 'Exact'})
+            Done ({selected.length} · {strategy === 'equal' ? 'Equal' : strategy === 'percent' ? '%' : 'Exact'})
           </button>
         </div>
       </div>

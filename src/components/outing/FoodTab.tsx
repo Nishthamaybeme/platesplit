@@ -56,7 +56,7 @@ const ALLOCATION_MODES: Array<{ id: AllocationMode; label: string; hint: string 
   { id: 'veg', label: 'Veg', hint: 'Only veg attendees' },
   { id: 'non-veg', label: 'Non-Veg', hint: 'Only non-veg' },
   { id: 'all', label: 'Split Equally', hint: 'Everyone attending' },
-  { id: 'custom', label: 'Custom', hint: 'Pick names / % / ratio' },
+  { id: 'custom', label: 'Custom', hint: 'Pick names / % / exact' },
 ];
 
 const DISCOUNT_SCOPES: Array<{ id: DiscountScope; label: string }> = [
