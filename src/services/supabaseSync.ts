@@ -1,6 +1,7 @@
 import { createClient, type RealtimeChannel, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { calculateCumulativeBalances } from '../domain/balances';
 import type { CurrencyCode } from '../domain/currency';
+import type { RoomSnapshotInput } from '../domain/friendsLedger';
 import type { ParsedReceipt } from '../domain/receiptParser';
 import {
   stripViewerFlagsForRemote,
@@ -624,31 +625,42 @@ export async function leaveSyncRoom(
 }
 
 /**
- * Fetches lightweight card stats for rooms the signed-in user belongs to.
- * Supabase RLS (is_room_member) enforces strict isolation per room_id.
+ * Fetches lightweight card stats AND room snapshots for rooms the signed-in user belongs to.
+ * Supabase RLS (is_room_member) guarantees zero cross-group or third-party data leakage.
  */
-export async function getRoomSummaries(
-  roomIds: string[],
-): Promise<Record<string, RoomCardSummary>> {
+export async function getRoomSnapshotsForMyRooms(
+  rooms: SyncRoomInfo[],
+): Promise<{
+  summaries: Record<string, RoomCardSummary>;
+  snapshots: RoomSnapshotInput[];
+}> {
   const client = getSupabaseClient();
-  if (!client || roomIds.length === 0) return {};
+  if (!client || rooms.length === 0) return { summaries: {}, snapshots: [] };
+  const roomIds = rooms.map((r) => r.id);
+  const nameById = new Map(rooms.map((r) => [r.id, r.name]));
   const { data, error } = await client
     .from('room_state')
     .select('room_id, state_json')
     .in('room_id', roomIds);
-  if (error || !Array.isArray(data)) return {};
+  if (error || !Array.isArray(data)) return { summaries: {}, snapshots: [] };
 
-  const out: Record<string, RoomCardSummary> = {};
+  const summaries: Record<string, RoomCardSummary> = {};
+  const snapshots: RoomSnapshotInput[] = [];
   for (const row of data as Array<{ room_id: string; state_json: unknown }>) {
     if (!row?.room_id || !row.state_json) continue;
     const parsed = parseAndValidateBackupJson(JSON.stringify(row.state_json));
     if (!parsed.ok) continue;
     const s = parsed.state;
+    snapshots.push({
+      roomId: row.room_id,
+      roomName: nameById.get(row.room_id) ?? 'Group',
+      state: s,
+    });
     const balances = calculateCumulativeBalances(s.outings, s.friends);
     const currencies = Array.from(
       new Set<CurrencyCode>(s.outings.map((o) => o.currency ?? 'INR')),
     );
-    out[row.room_id] = {
+    summaries[row.room_id] = {
       outingCount: s.outings.length,
       totalSpendPaise: balances.totalGroupSpendPaise,
       unpaidPairsCount: balances.netPairs.length,
@@ -659,7 +671,16 @@ export async function getRoomSummaries(
       friendCount: s.friends.length,
     };
   }
-  return out;
+  return { summaries, snapshots };
+}
+
+export async function getRoomSummaries(
+  roomIds: string[],
+): Promise<Record<string, RoomCardSummary>> {
+  const { summaries } = await getRoomSnapshotsForMyRooms(
+    roomIds.map((id) => ({ id, inviteCode: '', name: '' })),
+  );
+  return summaries;
 }
 
 export async function getMyProfile(): Promise<UserProfile | null> {

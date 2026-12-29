@@ -67,6 +67,8 @@ export function SquadView({
   const [upiId, setUpiId] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [isGuest, setIsGuest] = useState(false);
+  const [guestNote, setGuestNote] = useState('');
   const [error, setError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [inviteFriend, setInviteFriend] = useState<Friend | null>(null);
@@ -99,18 +101,22 @@ export function SquadView({
     setUpiId('');
     setPhone('');
     setEmail(currentUserEmail ?? '');
+    setIsGuest(false);
+    setGuestNote('');
     setError('');
     setModalOpen(true);
   };
 
-  const openAdd = () => {
+  const openAdd = (asGuest = false) => {
     setEditing(null);
     setName('');
     setDietaryTag('veg');
-    setIsPayer(friends.length === 0);
+    setIsPayer(friends.length === 0 && !asGuest);
     setUpiId('');
     setPhone('');
     setEmail('');
+    setIsGuest(asGuest);
+    setGuestNote('');
     setError('');
     setModalOpen(true);
   };
@@ -123,6 +129,8 @@ export function SquadView({
     setUpiId(friend.upiId ?? '');
     setPhone(friend.phone ?? '');
     setEmail(friend.email ?? '');
+    setIsGuest(Boolean(friend.isGuest) && !friend.userId);
+    setGuestNote(friend.guestNote ?? '');
     setError('');
     setModalOpen(true);
   };
@@ -167,19 +175,29 @@ export function SquadView({
     const cleanUpi = upiId.trim();
     const cleanPhone = phone.trim();
     const cleanEmail = email.trim();
+    const cleanGuestNote = guestNote.trim();
+    const effectiveGuest = !editing?.isMe && !editing?.userId && isGuest;
     onSaveFriend({
-      id: editing?.id ?? createId('f'),
+      id: editing?.id ?? createId(effectiveGuest ? 'g' : 'f'),
       name: trimmed,
       dietaryTag,
       isPayer,
       ...(editing?.isMe ? { isMe: true } : {}),
       ...(editing?.userId ? { userId: editing.userId } : {}),
+      ...(effectiveGuest ? { isGuest: true } : {}),
+      ...(effectiveGuest && cleanGuestNote ? { guestNote: cleanGuestNote } : {}),
       ...(cleanUpi ? { upiId: cleanUpi } : {}),
       ...(cleanPhone ? { phone: cleanPhone } : {}),
       ...(cleanEmail ? { email: cleanEmail } : {}),
     });
     setModalOpen(false);
-    onNotify(editing ? `Updated ${trimmed}` : `Added ${trimmed} to squad`);
+    onNotify(
+      editing
+        ? `Updated ${trimmed}`
+        : effectiveGuest
+          ? `Added guest "${trimmed}" (no app needed)`
+          : `Added ${trimmed} to squad`,
+    );
   };
 
   const outingUsageCount = (friendId: string) =>
@@ -260,14 +278,24 @@ export function SquadView({
               {friends.length} {friends.length === 1 ? 'Friend' : 'Friends'}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={openAdd}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.98]"
-          >
-            <Plus className="h-4 w-4" strokeWidth={2.5} />
-            Add Friend
-          </button>
+          <div className="flex shrink-0 flex-col gap-1.5 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => openAdd(false)}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.98]"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
+              Add Friend
+            </button>
+            <button
+              type="button"
+              onClick={() => openAdd(true)}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-950 transition hover:bg-amber-100 active:scale-[0.98]"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Guest / Dummy
+            </button>
+          </div>
         </div>
 
         <div className="mt-3 flex flex-wrap gap-2">
@@ -347,16 +375,26 @@ export function SquadView({
           </div>
           <h3 className="mt-3 text-base font-bold text-stone-900">No squad members yet</h3>
           <p className="mt-1 text-sm text-stone-500">
-            Add friends with their Veg/Non-Veg preference, phone/email, and optional UPI ID.
+            Add friends — or add a <strong>Guest / Dummy</strong> if someone hasn&apos;t downloaded the app yet or brought a +1.
           </p>
-          <button
-            type="button"
-            onClick={openAdd}
-            className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition hover:bg-teal-800"
-          >
-            <Plus className="h-4 w-4" />
-            Add First Friend
-          </button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => openAdd(false)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition hover:bg-teal-800"
+            >
+              <Plus className="h-4 w-4" />
+              Add First Friend
+            </button>
+            <button
+              type="button"
+              onClick={() => openAdd(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-950 transition hover:bg-amber-100"
+            >
+              <UserPlus className="h-4 w-4" />
+              Add Guest
+            </button>
+          </div>
         </div>
       ) : (
         <ul className="space-y-2.5">
@@ -364,6 +402,7 @@ export function SquadView({
             const usedIn = outingUsageCount(friend.id);
             const isConfirming = confirmDeleteId === friend.id;
             const subtitle = [
+              friend.guestNote || '',
               friend.upiId || '',
               friend.phone || '',
               usedIn > 0 ? `${usedIn} ${usedIn === 1 ? 'outing' : 'outings'}` : '',
@@ -393,6 +432,11 @@ export function SquadView({
                           Synced
                         </span>
                       )}
+                      {!friend.userId && friend.isGuest && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                          Guest
+                        </span>
+                      )}
                       <DietDot tag={friend.dietaryTag} size="xs" />
                       {friend.isPayer && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-800">
@@ -402,7 +446,7 @@ export function SquadView({
                       )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-stone-500">
-                      {subtitle || 'No UPI or phone saved'}
+                      {subtitle || (friend.isGuest ? 'Guest / dummy — no app needed' : 'No UPI or phone saved')}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-0.5">
@@ -475,14 +519,47 @@ export function SquadView({
       <ModalSheet
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editing?.isMe ? 'Your Profile' : editing ? 'Edit Friend' : 'Add Friend'}
+        title={
+          editing?.isMe
+            ? 'Your Profile'
+            : editing
+              ? 'Edit Member'
+              : isGuest
+                ? 'Add Guest / Dummy'
+                : 'Add Friend'
+        }
         subtitle={
           editing?.isMe
             ? 'Set your name, Veg/Non-Veg default, and UPI ID so friends can pay you.'
-            : 'Default dietary tag can be overridden per outing if needed.'
+            : isGuest
+              ? 'Add someone without the app (or a +1 friend). You can still invite them later anytime!'
+              : 'Default dietary tag can be overridden per outing if needed.'
         }
       >
         <form onSubmit={handleSubmit} className="space-y-4">
+          {!editing?.isMe && !editing?.userId && (
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E6DFD5] bg-stone-100 p-1">
+              <button
+                type="button"
+                onClick={() => setIsGuest(false)}
+                className={`min-h-[34px] rounded-lg text-xs font-bold transition ${
+                  !isGuest ? 'bg-white text-teal-900 shadow-xs' : 'text-stone-600'
+                }`}
+              >
+                Friend (can invite)
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsGuest(true)}
+                className={`min-h-[34px] rounded-lg text-xs font-bold transition ${
+                  isGuest ? 'bg-white text-amber-900 shadow-xs' : 'text-stone-600'
+                }`}
+              >
+                Guest / Dummy
+              </button>
+            </div>
+          )}
+
           <div>
             <label htmlFor="friend-name" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
               Name
@@ -496,11 +573,27 @@ export function SquadView({
                 setName(e.target.value);
                 if (error) setError('');
               }}
-              placeholder="e.g. Meera"
+              placeholder={isGuest ? "e.g. Friend's +1" : 'e.g. Meera'}
               className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-semibold text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
             />
             {error && <p className="mt-1 text-xs font-medium text-red-600">{error}</p>}
           </div>
+
+          {!editing?.isMe && !editing?.userId && isGuest && (
+            <div>
+              <label htmlFor="friend-guest-note" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+                Note <span className="font-medium normal-case text-stone-400">(optional)</span>
+              </label>
+              <input
+                id="friend-guest-note"
+                type="text"
+                value={guestNote}
+                onChange={(e) => setGuestNote(e.target.value)}
+                placeholder="e.g. Not on app yet, or Friend's guest"
+                className="w-full rounded-xl border border-[#DFD7CC] bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-300 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              />
+            </div>
+          )}
 
           <div>
             <span className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">

@@ -137,6 +137,9 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
     const userId = typeof rawFriend.userId === 'string' && rawFriend.userId.trim()
       ? rawFriend.userId.trim()
       : undefined;
+    const guestNote = typeof rawFriend.guestNote === 'string' && rawFriend.guestNote.trim()
+      ? rawFriend.guestNote.trim()
+      : undefined;
 
     friends.push({
       id: rawFriend.id,
@@ -145,6 +148,8 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
       isPayer: Boolean(rawFriend.isPayer),
       ...(rawFriend.isMe ? { isMe: true } : {}),
       ...(userId ? { userId } : {}),
+      ...(rawFriend.isGuest && !userId ? { isGuest: true } : {}),
+      ...(guestNote ? { guestNote } : {}),
       ...(upiId ? { upiId } : {}),
       ...(phone ? { phone } : {}),
       ...(email ? { email } : {}),

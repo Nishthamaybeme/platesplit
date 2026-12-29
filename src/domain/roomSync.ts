@@ -59,6 +59,7 @@ export function mergeRoomMembersIntoFriends(
       const nextUpi = cur.upiId ?? member.upiId;
       if (
         cur.userId !== member.userId ||
+        cur.isGuest ||
         cur.name !== nextName ||
         Boolean(cur.isMe) !== shouldBeMe ||
         cur.email !== nextEmail ||
@@ -72,6 +73,7 @@ export function mergeRoomMembersIntoFriends(
           ...(nextEmail ? { email: nextEmail } : {}),
           ...(nextUpi ? { upiId: nextUpi } : {}),
         };
+        delete next[idx].isGuest;
         if (!shouldBeMe) delete next[idx].isMe;
         changed = true;
       }

@@ -48,6 +48,7 @@ interface FoodTabProps {
   calc: OutingCalculation;
   activeRoomId?: string | null;
   onUpdateOuting: (updater: (prev: Outing) => Outing) => void;
+  onQuickAddGuest?: (name: string, dietaryTag: DietaryTag) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -70,6 +71,7 @@ export function FoodTab({
   calc,
   activeRoomId = null,
   onUpdateOuting,
+  onQuickAddGuest,
   onNotify,
 }: FoodTabProps) {
   const friendsById = useMemo(() => new Map(friends.map((f) => [f.id, f])), [friends]);
@@ -77,6 +79,8 @@ export function FoodTab({
 
   const [detailsOpen, setDetailsOpen] = useState(outing.attendeeIds.length === 0);
   const [overrideOpen, setOverrideOpen] = useState(calc.hasFinalPaidOverride);
+  const [guestNameDraft, setGuestNameDraft] = useState('');
+  const [guestDietDraft, setGuestDietDraft] = useState<DietaryTag>('veg');
 
   // Saved receipt photo preview state
   const [savedPhotoOpen, setSavedPhotoOpen] = useState(false);
@@ -510,6 +514,11 @@ export function FoodTab({
                         <span className="truncate text-sm font-semibold text-stone-900">
                           {friend.name}
                         </span>
+                        {friend.isGuest && !friend.userId && (
+                          <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-900">
+                            Guest
+                          </span>
+                        )}
                       </label>
                       {checked && (
                         <button
@@ -531,6 +540,41 @@ export function FoodTab({
                   );
                 })}
               </div>
+
+              {onQuickAddGuest && (
+                <div className="mt-2.5 flex items-center gap-1.5 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 p-2">
+                  <input
+                    type="text"
+                    value={guestNameDraft}
+                    onChange={(e) => setGuestNameDraft(e.target.value)}
+                    placeholder="Quick add guest / +1 name"
+                    className="min-w-0 flex-1 rounded-lg border border-[#DFD7CC] bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-900 focus:border-teal-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGuestDietDraft((d) => (d === 'veg' ? 'non-veg' : 'veg'))
+                    }
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[#DFD7CC] bg-white px-2 text-[10px] font-bold text-stone-700"
+                    title="Toggle guest diet"
+                  >
+                    <DietDot tag={guestDietDraft} size="xs" />
+                    {guestDietDraft === 'veg' ? 'Veg' : 'NV'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = guestNameDraft.trim();
+                      if (!trimmed) return;
+                      onQuickAddGuest(trimmed, guestDietDraft);
+                      setGuestNameDraft('');
+                    }}
+                    className="h-8 shrink-0 rounded-lg bg-amber-700 px-2.5 text-[11px] font-bold text-white hover:bg-amber-800"
+                  >
+                    + Guest
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -17,6 +17,10 @@ export interface Friend {
   isMe?: boolean;
   /** Linked Supabase auth user ID when this friend is a connected room member. */
   userId?: string;
+  /** True when added as a placeholder/guest (not on the app yet, or someone's +1). */
+  isGuest?: boolean;
+  /** Optional label for a guest (e.g. "Friend's +1" or "Paying cash"). */
+  guestNote?: string;
   upiId?: string;
   phone?: string;
   email?: string;

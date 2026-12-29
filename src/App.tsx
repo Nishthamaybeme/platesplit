@@ -3,6 +3,11 @@ import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import { calculateCumulativeBalances } from './domain/balances';
 import { formatMoney, type CurrencyCode } from './domain/currency';
+import {
+  calculatePersonalFriendBalances,
+  type RoomSnapshotInput,
+} from './domain/friendsLedger';
+import { createId } from './domain/id';
 import { mergeRoomMembersIntoFriends, type ConnectedRoomMember } from './domain/roomSync';
 import { createEmptyState, createMeFriend, createSampleState } from './domain/sampleData';
 import {
@@ -11,7 +16,7 @@ import {
   type SharedOutingPayload,
 } from './domain/shareLink';
 import { loadStateFromStorage, saveStateToStorage } from './domain/storage';
-import type { Friend, Outing, PlateSplitState } from './domain/types';
+import type { DietaryTag, Friend, Outing, PlateSplitState } from './domain/types';
 import { useTheme } from './hooks/useTheme';
 import {
   acceptRoomInvite,
@@ -21,7 +26,7 @@ import {
   getMyProfile,
   getMyRooms,
   getRoomMembers,
-  getRoomSummaries,
+  getRoomSnapshotsForMyRooms,
   getSavedActiveRoom,
   getSupabaseClient,
   isGoogleProviderEnabled,
@@ -43,6 +48,7 @@ import {
 } from './services/supabaseSync';
 import { BackupView } from './components/BackupView';
 import { BottomNav, type AppTab } from './components/BottomNav';
+import { FriendsView } from './components/FriendsView';
 import { GroupDetailView, type GroupSubTab } from './components/GroupDetailView';
 import { GroupsView } from './components/GroupsView';
 import { ModalSheet } from './components/ModalSheet';
@@ -97,6 +103,7 @@ export function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [myRooms, setMyRooms] = useState<SyncRoomInfo[]>([]);
   const [roomSummaries, setRoomSummaries] = useState<Record<string, RoomCardSummary>>({});
+  const [roomSnapshots, setRoomSnapshots] = useState<RoomSnapshotInput[]>([]);
   const [pendingInvites, setPendingInvites] = useState<PendingRoomInvite[]>([]);
   const [pendingRoomPreview, setPendingRoomPreview] = useState<RoomPreview | null>(null);
   const [activeRoom, setActiveRoom] = useState<SyncRoomInfo | null>(() => getSavedActiveRoom());
@@ -280,7 +287,10 @@ export function App() {
           }
           void getMyRooms().then((rooms) => {
             setMyRooms(rooms);
-            void getRoomSummaries(rooms.map((r) => r.id)).then(setRoomSummaries);
+            void getRoomSnapshotsForMyRooms(rooms).then(({ summaries, snapshots }) => {
+              setRoomSummaries(summaries);
+              setRoomSnapshots(snapshots);
+            });
           });
           notify(`Joined "${res.room.name}" — live sync ON!`);
         }
@@ -293,6 +303,7 @@ export function App() {
       setProfile(null);
       setMyRooms([]);
       setRoomSummaries({});
+      setRoomSnapshots([]);
       setPendingInvites([]);
       return;
     }
@@ -305,9 +316,13 @@ export function App() {
     setMyRooms(rooms);
     setPendingInvites(invites);
     if (rooms.length > 0) {
-      void getRoomSummaries(rooms.map((r) => r.id)).then(setRoomSummaries);
+      void getRoomSnapshotsForMyRooms(rooms).then(({ summaries, snapshots }) => {
+        setRoomSummaries(summaries);
+        setRoomSnapshots(snapshots);
+      });
     } else {
       setRoomSummaries({});
+      setRoomSnapshots([]);
     }
     if (!activeRoom && !pendingInviteCode && rooms.length > 0) {
       saveActiveRoom(rooms[0]);
@@ -487,9 +502,12 @@ export function App() {
     setSelectedOutingId(null);
     if (tab === 'groups') {
       setInsideGroup(false);
-      if (authUser && myRooms.length > 0) {
-        void getRoomSummaries(myRooms.map((r) => r.id)).then(setRoomSummaries);
-      }
+    }
+    if ((tab === 'groups' || tab === 'friends') && authUser && myRooms.length > 0) {
+      void getRoomSnapshotsForMyRooms(myRooms).then(({ summaries, snapshots }) => {
+        setRoomSummaries(summaries);
+        setRoomSnapshots(snapshots);
+      });
     }
   };
 
@@ -789,6 +807,7 @@ export function App() {
         return;
       }
       setMyRooms((prev) => prev.filter((r) => r.id !== room.id));
+      setRoomSnapshots((prev) => prev.filter((s) => s.roomId !== room.id));
       setRoomSummaries((prev) => {
         const next = { ...prev };
         delete next[room.id];
@@ -822,6 +841,7 @@ export function App() {
         return;
       }
       setMyRooms((prev) => prev.filter((r) => r.id !== room.id));
+      setRoomSnapshots((prev) => prev.filter((s) => s.roomId !== room.id));
       setRoomSummaries((prev) => {
         const next = { ...prev };
         delete next[room.id];
@@ -844,6 +864,136 @@ export function App() {
     }
   };
 
+  const handleAddPersonalFriend = async (params: {
+    name: string;
+    dietaryTag: DietaryTag;
+    isGuest: boolean;
+    guestNote?: string;
+    email?: string;
+  }) => {
+    const newFriend: Friend = {
+      id: createId(params.isGuest ? 'g' : 'f'),
+      name: params.name,
+      dietaryTag: params.dietaryTag,
+      isPayer: false,
+      ...(params.isGuest ? { isGuest: true } : {}),
+      ...(params.guestNote ? { guestNote: params.guestNote } : {}),
+      ...(params.email ? { email: params.email } : {}),
+    };
+
+    if (!authUser) {
+      handleSaveFriend(newFriend);
+      notify(params.isGuest ? `Added guest "${params.name}"` : `Added ${params.name}`);
+      return;
+    }
+
+    setGroupBusy(true);
+    try {
+      const displayName = getCurrentDisplayName();
+      if (!profile) {
+        const pRes = await upsertMyProfile({
+          displayName,
+          dietaryTag: state.friends.find((f) => f.isMe)?.dietaryTag ?? 'veg',
+        });
+        if (pRes.ok) setProfile(pRes.profile);
+      }
+      const me: Friend = {
+        id: `u_${authUser.id}`,
+        userId: authUser.id,
+        name: displayName,
+        dietaryTag: state.friends.find((f) => f.isMe)?.dietaryTag ?? 'veg',
+        isPayer: true,
+        isMe: true,
+        ...(authUser.email ? { email: authUser.email } : {}),
+      };
+      const initialState: PlateSplitState = {
+        version: 1,
+        defaultCurrency,
+        friends: [me, newFriend],
+        outings: [],
+        isSampleData: false,
+      };
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      hydratedRoomIdRef.current = null;
+      const res = await createSyncRoom(
+        `${displayName} & ${params.name}`,
+        displayName,
+        initialState,
+      );
+      if (!res.ok) {
+        notify(res.error);
+        return;
+      }
+      if (params.email && !params.isGuest) {
+        void saveRoomInviteForFriend(res.room.id, newFriend);
+      }
+      isApplyingRemoteRef.current = true;
+      setState(initialState);
+      window.setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 350);
+      setActiveRoom(res.room);
+      setSelectedOutingId(null);
+      setInsideGroup(true);
+      setGroupSubTab('outings');
+      setActiveTab('groups');
+      await refreshAccountData();
+      notify(
+        params.isGuest
+          ? `Private 1-on-1 created with guest "${params.name}"`
+          : `Private 1-on-1 created with ${params.name}`,
+      );
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleQuickAddGuestToOuting = (outingId: string, name: string, dietaryTag: DietaryTag) => {
+    const guest: Friend = {
+      id: createId('g'),
+      name,
+      dietaryTag,
+      isPayer: false,
+      isGuest: true,
+      guestNote: 'Quick-added guest',
+    };
+    setState((prev) => ({
+      ...prev,
+      isSampleData: false,
+      friends: [...prev.friends, guest],
+      outings: prev.outings.map((o) =>
+        o.id === outingId && !o.attendeeIds.includes(guest.id)
+          ? { ...o, attendeeIds: [...o.attendeeIds, guest.id] }
+          : o,
+      ),
+    }));
+    notify(`Added guest "${name}" to this outing`);
+  };
+
+  const personalFriendsLedger = useMemo(() => {
+    if (!authUser) {
+      return calculatePersonalFriendBalances(
+        [
+          {
+            roomId: 'local',
+            roomName: state.isSampleData ? 'Sample Squad' : 'My Group',
+            state,
+          },
+        ],
+        { userId: null, email: null },
+      );
+    }
+    const mergedSnapshots = roomSnapshots.map((s) =>
+      activeRoom && s.roomId === activeRoom.id && hydratedRoomIdRef.current === activeRoom.id
+        ? { ...s, state }
+        : s,
+    );
+    return calculatePersonalFriendBalances(mergedSnapshots, {
+      userId: authUser.id,
+      email: authUser.email,
+    });
+  }, [authUser, roomSnapshots, activeRoom, state]);
+
   const headerTitle =
     activeTab === 'groups'
       ? activeOuting
@@ -851,9 +1001,11 @@ export function App() {
         : insideGroup
           ? currentGroupDisplayName
           : 'PlateSplit'
-      : activeTab === 'sync'
-        ? 'Account'
-        : 'Backup & App';
+      : activeTab === 'friends'
+        ? 'Friends'
+        : activeTab === 'sync'
+          ? 'Account'
+          : 'Backup & App';
 
   const showBackArrow = activeTab === 'groups' && (Boolean(activeOuting) || insideGroup);
 
@@ -871,7 +1023,10 @@ export function App() {
                 } else {
                   setInsideGroup(false);
                   if (authUser && myRooms.length > 0) {
-                    void getRoomSummaries(myRooms.map((r) => r.id)).then(setRoomSummaries);
+                    void getRoomSnapshotsForMyRooms(myRooms).then(({ summaries, snapshots }) => {
+                      setRoomSummaries(summaries);
+                      setRoomSnapshots(snapshots);
+                    });
                   }
                 }
               }}
@@ -1015,9 +1170,32 @@ export function App() {
               calc={balances.outingCalculations[activeOuting.id]}
               activeRoomId={activeRoom && authUser ? activeRoom.id : null}
               onUpdateOuting={(updater) => handleUpdateOuting(activeOuting.id, updater)}
+              onQuickAddGuest={(name, dietaryTag) =>
+                handleQuickAddGuestToOuting(activeOuting.id, name, dietaryTag)
+              }
               onDeleteOuting={() => handleDeleteOuting(activeOuting.id)}
               onTogglePaid={(key) => handleTogglePaid(activeOuting.id, key)}
               onCopyText={copyText}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'friends' && (
+            <FriendsView
+              isSignedIn={Boolean(authUser)}
+              ledger={personalFriendsLedger}
+              busy={groupBusy}
+              onOpenRoomById={(roomId) => {
+                if (!authUser && roomId === 'local') {
+                  setActiveTab('groups');
+                  setGroupSubTab('outings');
+                  setInsideGroup(true);
+                  return;
+                }
+                const target = myRooms.find((r) => r.id === roomId);
+                if (target) handleOpenRoom(target);
+              }}
+              onAddPersonalFriend={handleAddPersonalFriend}
               onNotify={notify}
             />
           )}

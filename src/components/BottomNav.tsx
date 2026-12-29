@@ -1,6 +1,6 @@
-import { Archive, Cloud, LayoutGrid } from 'lucide-react';
+import { Archive, Cloud, LayoutGrid, Users } from 'lucide-react';
 
-export type AppTab = 'groups' | 'sync' | 'backup';
+export type AppTab = 'groups' | 'friends' | 'sync' | 'backup';
 
 interface BottomNavProps {
   activeTab: AppTab;
@@ -10,6 +10,7 @@ interface BottomNavProps {
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; Icon: typeof LayoutGrid }> = [
   { id: 'groups', label: 'Groups', Icon: LayoutGrid },
+  { id: 'friends', label: 'Friends', Icon: Users },
   { id: 'sync', label: 'Account', Icon: Cloud },
   { id: 'backup', label: 'Backup', Icon: Archive },
 ];
@@ -20,7 +21,7 @@ export function BottomNav({ activeTab, onSelect, isRoomLive = false }: BottomNav
       aria-label="Primary"
       className="fixed bottom-0 left-1/2 z-30 w-full max-w-lg -translate-x-1/2 border-t border-[#E6DFD5] bg-white/95 backdrop-blur-md safe-pb md:sticky md:left-0 md:translate-x-0 md:rounded-b-[28px]"
     >
-      <div className="grid grid-cols-3 px-2 pt-1.5">
+      <div className="grid grid-cols-4 px-2 pt-1.5">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (

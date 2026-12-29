@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Car, ReceiptText, Trash2, UtensilsCrossed } from 'lucide-react';
 import { formatMoney } from '../domain/currency';
-import type { Friend, Outing, OutingCalculation } from '../domain/types';
+import type { DietaryTag, Friend, Outing, OutingCalculation } from '../domain/types';
 import { CabsTab } from './outing/CabsTab';
 import { FoodTab } from './outing/FoodTab';
 import { SplitTab } from './outing/SplitTab';
@@ -14,6 +14,7 @@ interface OutingDetailViewProps {
   calc: OutingCalculation;
   activeRoomId?: string | null;
   onUpdateOuting: (updater: (prev: Outing) => Outing) => void;
+  onQuickAddGuest?: (name: string, dietaryTag: DietaryTag) => void;
   onDeleteOuting: () => void;
   onTogglePaid: (transferKey: string) => void;
   onCopyText: (text: string, label: string) => void;
@@ -26,6 +27,7 @@ export function OutingDetailView({
   calc,
   activeRoomId = null,
   onUpdateOuting,
+  onQuickAddGuest,
   onDeleteOuting,
   onTogglePaid,
   onCopyText,
@@ -137,6 +139,7 @@ export function OutingDetailView({
           calc={calc}
           activeRoomId={activeRoomId}
           onUpdateOuting={onUpdateOuting}
+          onQuickAddGuest={onQuickAddGuest}
           onNotify={onNotify}
         />
       )}
