@@ -776,9 +776,13 @@ export function BillImportSheet({
                     {item.needsReview && (
                       <div className="mt-1 pl-6 text-[10px] font-semibold text-amber-900">
                         <p>
-                          {item.unitPricePaise > 0
-                            ? `Auto-filled from bill item #${item.serial} — please double-check`
-                            : `Item #${item.serial} needs a price — enter it from the bill`}
+                          {item.serial !== undefined
+                            ? item.unitPricePaise > 0
+                              ? `Auto-filled from bill item #${item.serial} — please double-check`
+                              : `Item #${item.serial} needs a price — enter it from the bill`
+                            : item.unitPricePaise > 0
+                              ? 'Pre-filled with the missing amount — enter the dish name from the bill'
+                              : 'Enter the missed dish name and price from the bill'}
                         </p>
                         {item.gapHint && (
                           <p className="mt-0.5 truncate font-mono text-[10px] font-normal text-amber-800/80">
