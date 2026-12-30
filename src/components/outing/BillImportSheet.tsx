@@ -4,10 +4,8 @@ import {
   Camera,
   CheckCircle2,
   ClipboardPaste,
-  Copy,
   Eye,
   EyeOff,
-  KeyRound,
   Loader2,
   Plus,
   RotateCw,
@@ -40,14 +38,7 @@ import type {
   Friend,
 } from '../../domain/types';
 import { scanReceiptImage, type OcrProgress } from '../../services/billOcr';
-import {
-  getSavedGeminiApiKey,
-  parseStructuredBillJson,
-  RECEIPT_EXTRACTION_PROMPT,
-  saveGeminiApiKey,
-  scanReceiptWithGemini,
-  testGeminiApiKey,
-} from '../../services/geminiBillScanner';
+import { parseStructuredBillJson } from '../../services/geminiBillScanner';
 import { isSupabaseConfigured, scanReceiptViaSupabaseEdge } from '../../services/supabaseSync';
 import { AmountInput } from '../AmountInput';
 import { CustomAttendeesModal } from '../CustomAttendeesModal';
@@ -118,7 +109,7 @@ export function BillImportSheet({
   const [mode, setMode] = useState<ImportMode>('upload');
   const serverAiAvailable = isSupabaseConfigured();
 
-  // OCR / Upload state
+  // Upload & scan state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [rotationDeg, setRotationDeg] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -128,17 +119,6 @@ export function BillImportSheet({
   const [scanError, setScanError] = useState('');
   const [rawText, setRawText] = useState('');
   const [showRawText, setShowRawText] = useState(false);
-  const [promptCopied, setPromptCopied] = useState(false);
-
-  // Optional Server AI (Supabase Edge) or BYOK Gemini Vision API key
-  const [geminiKey, setGeminiKey] = useState<string>(() => getSavedGeminiApiKey());
-  const [scanEngine, setScanEngine] = useState<'server' | 'ai' | 'ocr'>(() =>
-    isSupabaseConfigured() ? 'server' : getSavedGeminiApiKey() ? 'ai' : 'ocr',
-  );
-  const [showKeyEditor, setShowKeyEditor] = useState(false);
-  const [keyDraft, setKeyDraft] = useState<string>(() => getSavedGeminiApiKey());
-  const [keyStatus, setKeyStatus] = useState<{ ok: boolean; message: string } | null>(null);
-  const [testingKey, setTestingKey] = useState(false);
 
   // Review state
   const [review, setReview] = useState<ParsedReceipt | null>(null);
@@ -172,8 +152,6 @@ export function BillImportSheet({
     setScanError('');
     setReview(null);
     setShowRawText(false);
-    setKeyStatus(null);
-    setPromptCopied(false);
     onClose();
   };
 
@@ -189,103 +167,42 @@ export function BillImportSheet({
     setShowPhotoInReview(Boolean(previewUrl));
   };
 
-  const handleSaveGeminiKey = () => {
-    const trimmed = keyDraft.trim();
-    saveGeminiApiKey(trimmed);
-    setGeminiKey(trimmed);
-    setScanEngine(trimmed ? 'ai' : 'ocr');
-    setShowKeyEditor(false);
-    setKeyStatus(null);
-    setScanError('');
-  };
-
-  const handleTestKey = async () => {
-    setTestingKey(true);
-    setKeyStatus(null);
-    const result = await testGeminiApiKey(keyDraft);
-    setKeyStatus({ ok: result.ok, message: result.message });
-    setTestingKey(false);
-  };
-
-  const handleCopyPromptForAiApp = async () => {
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(RECEIPT_EXTRACTION_PROMPT);
-      } else {
-        const el = document.createElement('textarea');
-        el.value = RECEIPT_EXTRACTION_PROMPT;
-        el.style.position = 'fixed';
-        el.style.top = '-9999px';
-        document.body.appendChild(el);
-        el.select();
-        document.execCommand('copy');
-        el.remove();
-      }
-      setPromptCopied(true);
-      setMode('paste');
-      setRawText('');
-      setScanError('');
-      window.setTimeout(() => setPromptCopied(false), 3500);
-    } catch {
-      setScanError('Could not copy automatically. Switch to Paste Text after reading your bill.');
-    }
-  };
-
-  const runScanOnFile = async (file: File, nextRotation: number, engine: 'server' | 'ai' | 'ocr') => {
+  const runScanOnFile = async (file: File, nextRotation: number) => {
     setScanError('');
     setScanning(true);
+    setOcrProgress({ stage: 'Reading your bill…', progress: 25 });
 
-    if (engine === 'server') {
-      setOcrProgress({ stage: 'Scanning bill via Server AI (no key needed)…', progress: 45 });
+    // 1. Silently prefer server-side scanning when configured (uses backend secret, zero user setup).
+    if (serverAiAvailable) {
       try {
         const { parsed, rawJson } = await scanReceiptViaSupabaseEdge(file);
-        setOcrProgress({ stage: 'Done!', progress: 100 });
-        loadParsedIntoReview(parsed, rawJson);
-      } catch (err) {
-        setScanError(
-          err instanceof Error
-            ? err.message
-            : 'Server AI scan failed. Ensure scan-receipt Edge Function is deployed.',
-        );
-      } finally {
-        setScanning(false);
+        if (parsed.items.length > 0 || parsed.taxPaise > 0 || parsed.detectedGrandTotalPaise !== null) {
+          setOcrProgress({ stage: 'Done!', progress: 100 });
+          loadParsedIntoReview(parsed, rawJson);
+          setScanning(false);
+          return;
+        }
+      } catch {
+        // Silently fall back to on-device reading if unavailable or secret isn't set yet
       }
-      return;
     }
 
-    if (engine === 'ai' && geminiKey) {
-      setOcrProgress({ stage: 'Reading bill with Gemini Vision AI…', progress: 45 });
-      try {
-        const { parsed, rawJson } = await scanReceiptWithGemini(file, geminiKey, nextRotation);
-        setOcrProgress({ stage: 'Done!', progress: 100 });
-        loadParsedIntoReview(parsed, rawJson);
-      } catch (err) {
-        setScanError(
-          err instanceof Error
-            ? err.message
-            : 'AI bill scan failed. Try On-Device OCR or Copy AI Prompt.',
-        );
-      } finally {
-        setScanning(false);
-      }
-      return;
-    }
-
-    setOcrProgress({ stage: 'Cropping, straightening & enhancing bill…', progress: 5 });
-
+    // 2. Seamless automatic fallback to on-device reading.
     try {
-      const text = await scanReceiptImage(file, (update) => setOcrProgress(update), nextRotation);
+      const text = await scanReceiptImage(
+        file,
+        (update) => setOcrProgress({ stage: 'Reading your bill…', progress: update.progress }),
+        nextRotation,
+      );
       if (!text.trim()) {
-        setScanError('Could not read text from this photo. Try rotating, AI Scan, or Copy AI Prompt.');
+        setScanError('Could not read text from this photo. Try rotating, uploading a clearer shot, or pasting bill text.');
         setScanning(false);
         return;
       }
       const parsed = parseReceiptText(text);
       loadParsedIntoReview(parsed, text);
     } catch {
-      setScanError(
-        'On-device OCR failed to load. Check your internet connection for the first-time OCR engine download, or use AI Scan / Paste Text.',
-      );
+      setScanError('Could not read this photo right now. Check your connection or try Paste / Quick Totals.');
     } finally {
       setScanning(false);
     }
@@ -297,19 +214,13 @@ export function BillImportSheet({
     setSelectedFile(file);
     setRotationDeg(0);
     setPreviewUrl(nextUrl);
-    const chosenEngine: 'server' | 'ai' | 'ocr' =
-      scanEngine === 'server' && serverAiAvailable
-        ? 'server'
-        : scanEngine === 'ai' && geminiKey
-          ? 'ai'
-          : 'ocr';
-    await runScanOnFile(file, 0, chosenEngine);
+    await runScanOnFile(file, 0);
   };
 
   const handleParsePaste = () => {
     setScanError('');
     if (!rawText.trim()) {
-      setScanError('Paste receipt text or a JSON reply from ChatGPT / Gemini first.');
+      setScanError('Paste the bill text first.');
       return;
     }
     const jsonParsed = parseStructuredBillJson(rawText);
@@ -449,13 +360,11 @@ export function BillImportSheet({
     <ModalSheet
       open={open}
       onClose={resetAndClose}
-      title={review ? 'Review Scanned Bill' : 'Upload or Scan Bill'}
+      title={review ? 'Review Bill' : 'Scan Bill'}
       subtitle={
         review
-          ? 'Verify prices and check Veg / Non-Veg / All tags before importing.'
-          : scanEngine === 'ai' && geminiKey && mode === 'upload'
-            ? 'Sent directly to Google Gemini with your own key (no PlateSplit backend).'
-            : '100% private on-device OCR — your bill photo never leaves your browser.'
+          ? 'Double-check items and how to split them before adding.'
+          : 'Upload a photo, paste text, or enter totals.'
       }
     >
       {!review ? (
@@ -464,8 +373,8 @@ export function BillImportSheet({
           <div className="grid grid-cols-3 gap-1 rounded-2xl border border-[#E6DFD5] bg-stone-100 p-1">
             {(
               [
-                { id: 'upload', label: 'Photo OCR', Icon: Camera },
-                { id: 'paste', label: 'Paste Text', Icon: ClipboardPaste },
+                { id: 'upload', label: 'Photo', Icon: Camera },
+                { id: 'paste', label: 'Paste', Icon: ClipboardPaste },
                 { id: 'quick', label: 'Quick Totals', Icon: Zap },
               ] as Array<{ id: ImportMode; label: string; Icon: typeof Camera }>
             ).map(({ id, label, Icon }) => {
@@ -491,126 +400,6 @@ export function BillImportSheet({
 
           {mode === 'upload' && (
             <div className="space-y-3">
-              {/* Engine toggle: Free On-Device OCR, Server AI (no key if Supabase wired), or BYOK Gemini AI */}
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E6DFD5] bg-stone-50 p-1.5">
-                <div className={`grid flex-1 gap-1 ${serverAiAvailable ? 'grid-cols-3' : 'grid-cols-2'}`}>
-                  <button
-                    type="button"
-                    onClick={() => setScanEngine('ocr')}
-                    className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
-                      scanEngine === 'ocr'
-                        ? 'bg-white text-stone-900 shadow-xs'
-                        : 'text-stone-500 hover:text-stone-800'
-                    }`}
-                  >
-                    On-Device
-                  </button>
-                  {serverAiAvailable && (
-                    <button
-                      type="button"
-                      onClick={() => setScanEngine('server')}
-                      className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
-                        scanEngine === 'server'
-                          ? 'bg-emerald-700 text-white shadow-xs'
-                          : 'text-emerald-800 hover:bg-emerald-50'
-                      }`}
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      Server AI
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (geminiKey) setScanEngine('ai');
-                      else setShowKeyEditor(true);
-                    }}
-                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
-                      scanEngine === 'ai' && geminiKey
-                        ? 'bg-teal-700 text-white shadow-xs'
-                        : 'text-teal-800 hover:bg-teal-50'
-                    }`}
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    AI {geminiKey ? '✓' : '(Key)'}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setKeyDraft(geminiKey);
-                    setShowKeyEditor((v) => !v);
-                  }}
-                  aria-label="Configure Gemini API key"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-200 hover:text-stone-900"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {showKeyEditor && (
-                <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/60 p-3 text-xs">
-                  <p className="font-bold text-teal-950">
-                    Optional: Free Gemini Vision API Key (best for paper bills)
-                  </p>
-                  <p className="text-[11px] leading-relaxed text-teal-900/80">
-                    Tesseract OCR works without a key on crisp screenshots, but hand-held thermal paper bills scan far better with Gemini Vision. Your key stays strictly in your browser&apos;s localStorage (no backend) — get a free key at{' '}
-                    <a
-                      href="https://aistudio.google.com/apikey"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-bold underline"
-                    >
-                      aistudio.google.com/apikey
-                    </a>
-                    .
-                  </p>
-                  <input
-                    type="password"
-                    value={keyDraft}
-                    onChange={(e) => {
-                      setKeyDraft(e.target.value);
-                      if (keyStatus) setKeyStatus(null);
-                    }}
-                    placeholder="AIza..."
-                    className="w-full rounded-lg border border-teal-300 bg-white px-3 py-2 font-mono text-xs text-stone-900 focus:border-teal-600 focus:outline-none"
-                  />
-                  {keyStatus && (
-                    <p
-                      className={`text-[11px] font-semibold ${
-                        keyStatus.ok ? 'text-green-800' : 'text-red-700'
-                      }`}
-                    >
-                      {keyStatus.message}
-                    </p>
-                  )}
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={testingKey || !keyDraft.trim()}
-                      onClick={() => void handleTestKey()}
-                      className="rounded-lg border border-teal-300 bg-white px-2.5 py-1.5 text-xs font-bold text-teal-800 disabled:opacity-50"
-                    >
-                      {testingKey ? 'Testing…' : 'Test Key'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveGeminiKey}
-                      className="flex-1 rounded-lg bg-teal-700 py-1.5 text-xs font-bold text-white"
-                    >
-                      {keyDraft.trim() ? 'Save & Use AI Scan' : 'Clear Key'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowKeyEditor(false)}
-                      className="rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-600"
-                    >
-                      Close
-                    </button>
-                  </div>
-                </div>
-              )}
-
               <input
                 ref={fileRef}
                 type="file"
@@ -627,22 +416,16 @@ export function BillImportSheet({
                 type="button"
                 disabled={scanning}
                 onClick={() => fileRef.current?.click()}
-                className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-teal-400 bg-teal-50/50 px-5 py-7 text-center transition hover:bg-teal-50 disabled:opacity-60"
+                className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-teal-400 bg-teal-50/50 px-5 py-9 text-center transition hover:bg-teal-50 disabled:opacity-60"
               >
                 <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-700 text-white shadow-sm">
                   {scanning ? <Loader2 className="h-6 w-6 animate-spin" /> : <Upload className="h-6 w-6" />}
                 </span>
                 <span className="text-sm font-bold text-teal-950">
-                  {scanning
-                    ? ocrProgress?.stage ?? 'Scanning bill…'
-                    : scanEngine === 'ai' && geminiKey
-                      ? 'Upload bill photo for AI Vision Scan'
-                      : 'Upload bill screenshot or take photo'}
+                  {scanning ? 'Reading your bill…' : 'Upload bill photo or take picture'}
                 </span>
                 <span className="text-xs text-teal-800/80">
-                  {scanEngine === 'ai' && geminiKey
-                    ? 'Reads thermal paper bills, Telugu/regional dish names, GST & round-off'
-                    : 'Free in-browser OCR — works best on flat, bright screenshots & POS bills'}
+                  Works on receipts, screenshots &amp; delivery bills
                 </span>
               </button>
 
@@ -668,17 +451,7 @@ export function BillImportSheet({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          void runScanOnFile(
-                            selectedFile,
-                            rotationDeg,
-                            scanEngine === 'server' && serverAiAvailable
-                              ? 'server'
-                              : scanEngine === 'ai' && geminiKey
-                                ? 'ai'
-                                : 'ocr',
-                          )
-                        }
+                        onClick={() => void runScanOnFile(selectedFile, rotationDeg)}
                         className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-teal-700 px-3 text-[11px] font-bold text-white hover:bg-teal-800"
                       >
                         <ScanLine className="h-3.5 w-3.5" />
@@ -692,7 +465,7 @@ export function BillImportSheet({
               {scanning && ocrProgress && (
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-[11px] font-semibold text-stone-600">
-                    <span>{ocrProgress.stage}</span>
+                    <span>Reading your bill…</span>
                     <span className="tabular-nums">{ocrProgress.progress}%</span>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-stone-200">
@@ -701,39 +474,6 @@ export function BillImportSheet({
                       style={{ width: `${ocrProgress.progress}%` }}
                     />
                   </div>
-                  <p className="text-[11px] text-stone-400">
-                    First OCR scan downloads the English pack once (~10 MB) and stays cached offline.
-                  </p>
-                </div>
-              )}
-
-              {/* Zero-key high-accuracy fallback via free Gemini/ChatGPT app */}
-              {!geminiKey && (
-                <div className="rounded-xl border border-[#E6DFD5] bg-stone-50 p-3 text-xs">
-                  <p className="font-bold text-stone-900">
-                    Getting inaccurate reads on crumpled paper bills?
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-stone-600">
-                    Free browser OCR struggles with tilted thermal receipts. Pick the fastest 99% accurate option:
-                  </p>
-                  <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowKeyEditor(true)}
-                      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 text-[11px] font-bold text-white hover:bg-teal-800"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Add Free Gemini Key (1-time)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyPromptForAiApp()}
-                      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[#DFD7CC] bg-white px-3 text-[11px] font-bold text-stone-800 hover:bg-stone-100"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      Copy Prompt (ChatGPT / Gemini App)
-                    </button>
-                  </div>
                 </div>
               )}
             </div>
@@ -741,33 +481,18 @@ export function BillImportSheet({
 
           {mode === 'paste' && (
             <div className="space-y-3">
-              {promptCopied && (
-                <div className="rounded-xl border border-green-200 bg-green-50 px-3 py-2 text-[11px] font-semibold text-green-900">
-                  Prompt copied! Send it with your bill photo to ChatGPT, Gemini, or Claude app, then paste the JSON reply below.
-                </div>
-              )}
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="paste-bill-text" className="text-xs font-bold uppercase tracking-wider text-stone-500">
-                  Bill Text or AI JSON
+                  Bill Text
                 </label>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyPromptForAiApp()}
-                    className="inline-flex items-center gap-1 text-xs font-bold text-stone-600 hover:underline"
-                  >
-                    <Copy className="h-3 w-3" />
-                    Copy prompt
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRawText(SAMPLE_BILL_TEXT)}
-                    className="inline-flex items-center gap-1 text-xs font-bold text-teal-700 hover:underline"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    Example
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setRawText(SAMPLE_BILL_TEXT)}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-teal-700 hover:underline"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Example
+                </button>
               </div>
               <textarea
                 id="paste-bill-text"
@@ -777,7 +502,7 @@ export function BillImportSheet({
                   setRawText(e.target.value);
                   if (scanError) setScanError('');
                 }}
-                placeholder={'Paste receipt text OR JSON from ChatGPT / Gemini app:\n2 x Paneer Butter Masala ₹560\nButter Chicken ₹390\nGST ₹55.50'}
+                placeholder={'Paste receipt text here:\n2 x Paneer Butter Masala ₹560\nButter Chicken ₹390\nGST ₹55.50'}
                 className="w-full rounded-xl border border-[#DFD7CC] bg-white p-3 font-mono text-xs leading-relaxed text-stone-800 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
               />
               <button
@@ -786,7 +511,7 @@ export function BillImportSheet({
                 className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800"
               >
                 <ScanLine className="h-4 w-4" />
-                Parse Items & Taxes
+                Extract Items &amp; Taxes
               </button>
             </div>
           )}
@@ -931,10 +656,9 @@ export function BillImportSheet({
             review.missingSerials.length > 0 ? (
               <p className="mt-1 text-[11px] font-semibold text-amber-900">
                 {review.missingSerials.length > 0
-                  ? `Bill numbering skipped item #${review.missingSerials.join(', #')}! `
+                  ? `Item #${review.missingSerials.join(', #')} may be missing — `
                   : ''}
-                Looks like Tesseract missed or misread a line — tap &ldquo;Add missed&rdquo; below, or use{' '}
-                <strong>AI Scan (Key)</strong> on Photo OCR for ~99% accuracy on paper receipts.
+                Tap &ldquo;Add missed&rdquo; below if any item needs adjusting.
               </p>
             ) : null}
           </div>
@@ -1010,12 +734,12 @@ export function BillImportSheet({
                       <div className="mt-1 pl-6 text-[10px] font-semibold text-amber-900">
                         <p>
                           {item.unitPricePaise > 0
-                            ? `Auto-recovered from bill serial #${item.serial} & subtotal gap — please double-check`
-                            : `Bill serial #${item.serial} was missed by OCR — enter price from bill`}
+                            ? `Auto-filled from bill item #${item.serial} — please double-check`
+                            : `Item #${item.serial} needs a price — enter it from the bill`}
                         </p>
                         {item.gapHint && (
                           <p className="mt-0.5 truncate font-mono text-[10px] font-normal text-amber-800/80">
-                            OCR saw: {item.gapHint}
+                            Found: {item.gapHint}
                           </p>
                         )}
                       </div>
