@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseStructuredBillJson } from '../../services/geminiBillScanner';
-import { classifyDishDiet, parseReceiptText } from '../receiptParser';
+import { classifyDishDiet, diagnoseBillGap, parseReceiptText } from '../receiptParser';
 
 describe('classifyDishDiet', () => {
   it('classifies non-veg dishes correctly even when mixed with rice/noodles/breads', () => {
@@ -656,5 +656,77 @@ describe('parseReceiptText', () => {
     expect(parsed!.roundOffPaise).toBe(-1);
     expect(parsed!.detectedGrandTotalPaise).toBe(75000);
     expect(parsed!.discounts[0]).toMatchObject({ label: 'Card Off', amountPaise: 5000, scope: 'all' });
+  });
+});
+
+describe('diagnoseBillGap', () => {
+  const fmt = (paise: number) => `₹${(paise / 100).toFixed(2)}`;
+
+  it('explains why qty 2/3 (-₹219) is short and offers the matching dish qty bump + missed item prefill', () => {
+    const gap = diagnoseBillGap({
+      items: [
+        { id: 'a', name: 'Chicken Masaledar Biryani', qty: 1, unitPricePaise: 22900, allocation: 'non-veg', included: true },
+        { id: 'b', name: 'Veg Biryani Half', qty: 1, unitPricePaise: 21900, allocation: 'veg', included: true },
+      ],
+      detectedSubtotalPaise: 66700,
+      detectedQtyTotal: 3,
+      missingSerials: [],
+      formatAmount: fmt,
+    });
+
+    expect(gap.kind).toBe('missing_items');
+    expect(gap.missingQty).toBe(1);
+    expect(gap.missingAmountPaise).toBe(21900);
+    expect(gap.missingUnitPaise).toBe(21900);
+    expect(gap.matchedItemId).toBe('b');
+    expect(gap.matchedNewQty).toBe(2);
+    expect(gap.reason).toContain('Veg Biryani Half');
+    expect(gap.reason).toContain('₹219.00');
+  });
+
+  it('explains distinct missing dish prices when no existing dish matches', () => {
+    const gap = diagnoseBillGap({
+      items: [{ id: 'a', name: 'Paneer Tikka', qty: 1, unitPricePaise: 32000, allocation: 'veg', included: true }],
+      detectedSubtotalPaise: 50000,
+      detectedQtyTotal: 2,
+      missingSerials: [],
+      formatAmount: fmt,
+    });
+
+    expect(gap.kind).toBe('missing_items');
+    expect(gap.matchedItemId).toBeNull();
+    expect(gap.missingUnitPaise).toBe(18000);
+    expect(gap.reason).toContain('₹180.00');
+  });
+
+  it('flags over-counted bills, qty-only mismatches, and returns ok when exact', () => {
+    const over = diagnoseBillGap({
+      items: [{ id: 'a', name: 'Naan', qty: 2, unitPricePaise: 10000, allocation: 'all', included: true }],
+      detectedSubtotalPaise: 15000,
+      detectedQtyTotal: null,
+      missingSerials: [],
+      formatAmount: fmt,
+    });
+    expect(over.kind).toBe('over_counted');
+    expect(over.reason).toContain('₹50.00');
+
+    const qtyOnly = diagnoseBillGap({
+      items: [{ id: 'a', name: 'Naan', qty: 1, unitPricePaise: 10000, allocation: 'all', included: true }],
+      detectedSubtotalPaise: null,
+      detectedQtyTotal: 3,
+      missingSerials: [],
+      formatAmount: fmt,
+    });
+    expect(qtyOnly.kind).toBe('qty_only');
+    expect(qtyOnly.reason).toContain('2 missed items');
+
+    const ok = diagnoseBillGap({
+      items: [{ id: 'a', name: 'Naan', qty: 2, unitPricePaise: 10000, allocation: 'all', included: true }],
+      detectedSubtotalPaise: 20000,
+      detectedQtyTotal: 2,
+      missingSerials: [],
+      formatAmount: fmt,
+    });
+    expect(ok.kind).toBe('ok');
   });
 });

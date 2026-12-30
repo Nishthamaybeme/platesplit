@@ -5,9 +5,10 @@ import type { AllocationMode, DiscountScope } from '../domain/types';
 
 export const GEMINI_KEY_STORAGE_KEY = 'platesplit_gemini_api_key';
 export const GEMINI_MODEL_CANDIDATES = [
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
 ] as const;
 
 export const RECEIPT_EXTRACTION_PROMPT = `Parse this Indian restaurant or food delivery bill image (Swiggy, Zomato, Dineout, Petpooja, DotPe, or thermal POS receipt).
@@ -26,12 +27,15 @@ Return ONLY valid JSON matching this exact schema (no markdown explanation):
 }
 
 Strict rules:
+- Read EVERY item row carefully from top to bottom. Do NOT skip the first item row directly under the column headers (e.g. "Name  Qty  Rate  Amount").
+- Do NOT deduplicate distinct rows that share the same price or similar names (e.g. two biryani rows both priced 219 must BOTH appear).
 - IGNORE restaurant name, address, phone, GSTIN/GST NO, FSSAI, date/time, table/dine-in count, cashier, bill no, token no, payment summary, card, balance, and "Thank you".
 - NEVER include "Total Qty", "Sub Total", "CGST", "SGST", "Round off", or "Grand Total" inside "items".
 - Skip free ₹0 add-on rows (e.g. "BBQ Sauce 1 0 0.00").
 - NEVER confuse the left serial number column (1, 2, 3...) with qty; use the Qty column.
 - Merge wrapped multi-line dish names into one full name (e.g. "Velluli Karam" + "Royyala Pulav" -> "Velluli Karam Royyala Pulav").
 - Verify qty * unitPrice ≈ lineTotal.
+- Cross-check BEFORE answering: sum(items.qty) MUST equal totalQty (if printed) and sum(items.lineTotal) MUST equal subtotal (if printed). If they do not match, re-read the image line by line and include the missing row or fix the misread quantity.
 - Classify diet accurately using Indian & regional dish names: chicken/kodi/mutton/lamb/mamsam/steak/sausage/fish/chepa/prawn/royyala/egg/guddu/non-veg -> "non-veg"; paneer/veg/dal/gobi/aloo/potato/dosa/idli/mokkajonna/garelu/kothimeera/eggless/pasta -> "veg"; shared water/breads/naan/roti/drinks/frappe/desserts/unknown -> "all".
 - Sum CGST + SGST + IGST into taxTotal ONCE (do not double-count Total Tax).
 - roundOff is signed (e.g. -0.20 or +0.24) and must NOT be placed in discounts.
@@ -207,7 +211,7 @@ export function parseStructuredBillJson(rawText: string): ParsedReceipt | null {
   };
 }
 
-async function fileToResizedBase64Jpeg(
+export async function fileToResizedBase64Jpeg(
   file: File,
   rotationDeg = 0,
 ): Promise<{ base64: string; mimeType: string }> {

@@ -1172,3 +1172,135 @@ export function parseReceiptText(rawText: string): ParsedReceipt {
     rawLineCount: lines.length,
   };
 }
+
+export interface BillGapDiagnosis {
+  kind: 'ok' | 'missing_items' | 'over_counted' | 'qty_only' | 'serial_gap';
+  missingQty: number;
+  missingAmountPaise: number;
+  missingUnitPaise: number;
+  matchedItemId: string | null;
+  matchedItemName: string | null;
+  matchedNewQty: number | null;
+  reason: string;
+}
+
+/**
+ * Produces a plain-English explanation (plus optional 1-tap quantity/item recovery hints)
+ * when the read items don't match the receipt's detected subtotal, total quantity, or serials.
+ */
+export function diagnoseBillGap(params: {
+  items: ParsedBillItem[];
+  detectedSubtotalPaise: number | null;
+  detectedQtyTotal: number | null;
+  missingSerials: number[];
+  formatAmount: (paise: number) => string;
+}): BillGapDiagnosis {
+  const { items, detectedSubtotalPaise, detectedQtyTotal, missingSerials, formatAmount } = params;
+  const sumPaise = items.reduce(
+    (sum, item) => sum + computeItemSubtotalPaise(item.qty, item.unitPricePaise),
+    0,
+  );
+  const qtySum = items.reduce((sum, item) => sum + item.qty, 0);
+  const diffPaise = detectedSubtotalPaise !== null ? sumPaise - detectedSubtotalPaise : null;
+  const missingQty =
+    detectedQtyTotal !== null && qtySum < detectedQtyTotal ? Math.round(detectedQtyTotal - qtySum) : 0;
+
+  if (missingSerials.length > 0) {
+    const label = missingSerials.map((n) => `#${n}`).join(', ');
+    return {
+      kind: 'serial_gap',
+      missingQty,
+      missingAmountPaise: diffPaise !== null && diffPaise < 0 ? Math.abs(diffPaise) : 0,
+      missingUnitPaise: diffPaise !== null && diffPaise < 0 ? Math.abs(diffPaise) : 0,
+      matchedItemId: null,
+      matchedItemName: null,
+      matchedNewQty: null,
+      reason: `Row ${label} on the bill couldn't be read clearly. Check the photo and fill in the missing item below.`,
+    };
+  }
+
+  if (diffPaise !== null && diffPaise < 0) {
+    const missingAmountPaise = Math.abs(diffPaise);
+    const effectiveQty = missingQty >= 1 ? missingQty : 1;
+    const missingUnitPaise = Math.round(missingAmountPaise / effectiveQty);
+
+    // Check if the missing amount matches an existing item's unit price (e.g. Qty 2 misread as 1,
+    // or a second item with the exact same price was skipped).
+    const match =
+      missingAmountPaise % effectiveQty === 0
+        ? items.find((item) => Math.abs(item.unitPricePaise - missingUnitPaise) <= 100)
+        : undefined;
+
+    if (match) {
+      const nextQty = Math.round((match.qty + effectiveQty) * 100) / 100;
+      const qtyLabel = missingQty >= 1 ? `${missingQty} item${missingQty === 1 ? '' : 's'}` : 'Part of the bill';
+      return {
+        kind: 'missing_items',
+        missingQty: effectiveQty,
+        missingAmountPaise,
+        missingUnitPaise,
+        matchedItemId: match.id,
+        matchedItemName: match.name,
+        matchedNewQty: nextQty,
+        reason: `${qtyLabel} worth ${formatAmount(missingAmountPaise)} wasn't picked up — either "${match.name}" has Qty ${nextQty} instead of ${match.qty}, or another ${formatAmount(missingUnitPaise)} dish was missed.`,
+      };
+    }
+
+    const qtyText =
+      missingQty >= 1
+        ? `${missingQty} item${missingQty === 1 ? '' : 's'} worth ${formatAmount(missingAmountPaise)} couldn't be read clearly from the photo (often a blurred top/bottom row).`
+        : `${formatAmount(missingAmountPaise)} is missing compared to the bill subtotal — a dish may have been skipped or a price/quantity misread.`;
+
+    return {
+      kind: 'missing_items',
+      missingQty: effectiveQty,
+      missingAmountPaise,
+      missingUnitPaise,
+      matchedItemId: null,
+      matchedItemName: null,
+      matchedNewQty: null,
+      reason: qtyText,
+    };
+  }
+
+  if (diffPaise !== null && diffPaise > 0) {
+    return {
+      kind: 'over_counted',
+      missingQty: 0,
+      missingAmountPaise: 0,
+      missingUnitPaise: 0,
+      matchedItemId: null,
+      matchedItemName: null,
+      matchedNewQty: null,
+      reason: `Read total is ${formatAmount(diffPaise)} higher than the bill subtotal — a row may be duplicated or a price misread.`,
+    };
+  }
+
+  if (detectedQtyTotal !== null && qtySum !== detectedQtyTotal) {
+    const gap = Math.round(detectedQtyTotal - qtySum);
+    return {
+      kind: 'qty_only',
+      missingQty: Math.max(0, gap),
+      missingAmountPaise: 0,
+      missingUnitPaise: 0,
+      matchedItemId: null,
+      matchedItemName: null,
+      matchedNewQty: null,
+      reason:
+        gap > 0
+          ? `Bill shows ${detectedQtyTotal} total qty, but only ${qtySum} was read — check the photo for ${gap} missed item${gap === 1 ? '' : 's'} or a quantity of 2.`
+          : `Bill shows ${detectedQtyTotal} total qty, while ${qtySum} was read — check if a quantity was doubled.`,
+    };
+  }
+
+  return {
+    kind: 'ok',
+    missingQty: 0,
+    missingAmountPaise: 0,
+    missingUnitPaise: 0,
+    matchedItemId: null,
+    matchedItemName: null,
+    matchedNewQty: null,
+    reason: '',
+  };
+}

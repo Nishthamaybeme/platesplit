@@ -23,6 +23,7 @@ import { formatMoney, type CurrencyCode } from '../../domain/currency';
 import { createId } from '../../domain/id';
 import { computeItemSubtotalPaise } from '../../domain/money';
 import {
+  diagnoseBillGap,
   parseReceiptText,
   type ParsedBillItem,
   type ParsedDiscount,
@@ -175,15 +176,16 @@ export function BillImportSheet({
     // 1. Silently prefer server-side scanning when configured (uses backend secret, zero user setup).
     if (serverAiAvailable) {
       try {
-        const { parsed, rawJson } = await scanReceiptViaSupabaseEdge(file);
+        const { parsed, rawJson } = await scanReceiptViaSupabaseEdge(file, nextRotation);
         if (parsed.items.length > 0 || parsed.taxPaise > 0 || parsed.detectedGrandTotalPaise !== null) {
           setOcrProgress({ stage: 'Done!', progress: 100 });
           loadParsedIntoReview(parsed, rawJson);
           setScanning(false);
           return;
         }
-      } catch {
-        // Silently fall back to on-device reading if unavailable or secret isn't set yet
+      } catch (err) {
+        console.warn('[PlateSplit scan] fallback:', err instanceof Error ? err.message : 'unavailable');
+        // Silently fall back to on-device reading if unavailable
       }
     }
 
@@ -251,20 +253,35 @@ export function BillImportSheet({
       ? includedItemsSumPaise - review.detectedSubtotalPaise
       : null;
 
+  const gapDiagnosis = useMemo(
+    () =>
+      review
+        ? diagnoseBillGap({
+            items: includedItems,
+            detectedSubtotalPaise: review.detectedSubtotalPaise,
+            detectedQtyTotal: review.detectedQtyTotal,
+            missingSerials: review.missingSerials,
+            formatAmount: (paise) => formatMoney(paise, currency, { showDecimals: 'always' }),
+          })
+        : null,
+    [review, includedItems, currency],
+  );
+
   const updateItem = (id: string, patch: Partial<ParsedBillItem>) => {
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   };
 
-  const addBlankReviewItem = () => {
+  const addBlankReviewItem = (prefill?: { qty?: number; unitPricePaise?: number; name?: string }) => {
     setItems((prev) => [
       ...prev,
       {
         id: createId('scan_i'),
-        name: 'New item',
-        qty: 1,
-        unitPricePaise: 0,
+        name: prefill?.name ?? 'Missed item',
+        qty: prefill?.qty && prefill.qty > 0 ? prefill.qty : 1,
+        unitPricePaise: prefill?.unitPricePaise && prefill.unitPricePaise > 0 ? prefill.unitPricePaise : 0,
         allocation: 'all',
         included: true,
+        ...(prefill?.unitPricePaise ? { needsReview: true } : {}),
       },
     ]);
   };
@@ -651,16 +668,42 @@ export function BillImportSheet({
                   : ''}
               </p>
             )}
-            {(subtotalDiffPaise !== null && subtotalDiffPaise !== 0) ||
-            (review.detectedQtyTotal !== null && includedQtySum !== review.detectedQtyTotal) ||
-            review.missingSerials.length > 0 ? (
-              <p className="mt-1 text-[11px] font-semibold text-amber-900">
-                {review.missingSerials.length > 0
-                  ? `Item #${review.missingSerials.join(', #')} may be missing — `
-                  : ''}
-                Tap &ldquo;Add missed&rdquo; below if any item needs adjusting.
-              </p>
-            ) : null}
+            {gapDiagnosis && gapDiagnosis.kind !== 'ok' && (
+              <div className="mt-1.5 space-y-1.5">
+                <p className="text-[11px] font-semibold leading-snug text-amber-950">
+                  {gapDiagnosis.reason}
+                </p>
+                {gapDiagnosis.kind === 'missing_items' && gapDiagnosis.missingAmountPaise > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {gapDiagnosis.matchedItemId && gapDiagnosis.matchedNewQty !== null && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateItem(gapDiagnosis.matchedItemId!, { qty: gapDiagnosis.matchedNewQty! })
+                        }
+                        className="rounded-lg border border-amber-400 bg-white px-2 py-1 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
+                      >
+                        Set Qty {gapDiagnosis.matchedNewQty} on matched dish
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addBlankReviewItem({
+                          name: 'Missed item (check photo)',
+                          qty: gapDiagnosis.missingQty || 1,
+                          unitPricePaise: gapDiagnosis.missingUnitPaise,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-900 px-2 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Add missed ({formatMoney(gapDiagnosis.missingUnitPaise, currency, { showDecimals: 'always' })})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Detected items list */}
@@ -671,7 +714,7 @@ export function BillImportSheet({
               </h4>
               <button
                 type="button"
-                onClick={addBlankReviewItem}
+                onClick={() => addBlankReviewItem()}
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-stone-100 px-2 py-1 text-[11px] font-bold text-stone-700 hover:bg-teal-100 hover:text-teal-900"
               >
                 <Plus className="h-3 w-3" /> Add missed

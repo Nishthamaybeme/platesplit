@@ -9,7 +9,7 @@ import {
 } from '../domain/roomSync';
 import { parseAndValidateBackupJson } from '../domain/storage';
 import type { DietaryTag, Friend, PlateSplitState } from '../domain/types';
-import { parseStructuredBillJson } from './geminiBillScanner';
+import { fileToResizedBase64Jpeg, parseStructuredBillJson } from './geminiBillScanner';
 
 const SUPABASE_CONFIG_KEY = 'platesplit_supabase_config_v1';
 const ACTIVE_ROOM_KEY = 'platesplit_active_room_v1';
@@ -844,35 +844,45 @@ export async function getCloudReceiptSignedUrl(path: string): Promise<string | n
 
 /**
  * Calls the optional Supabase Edge Function `scan-receipt` (which holds GEMINI_API_KEY
- * as a server secret so end users never need their own API key or Copy Prompt).
+ * as a server secret so end users never need their own API key).
+ * Always resizes & applies user rotation before uploading so phone photos stay fast and light.
  */
 export async function scanReceiptViaSupabaseEdge(
   file: File,
+  rotationDeg = 0,
 ): Promise<{ parsed: ParsedReceipt; rawJson: string }> {
   const client = getSupabaseClient();
   if (!client) {
-    throw new Error('Connect Supabase with the scan-receipt Edge Function first.');
+    throw new Error('cloud_unconfigured');
   }
-  const buffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
-  const base64 = btoa(binary);
+  const { base64, mimeType } = await fileToResizedBase64Jpeg(file, rotationDeg);
 
   const { data, error } = await client.functions.invoke('scan-receipt', {
     body: {
-      mimeType: file.type || 'image/jpeg',
+      mimeType,
       base64,
     },
   });
 
   if (error) {
-    throw new Error(error.message || 'Server AI receipt scan failed.');
+    let code = 'edge_error';
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.clone === 'function') {
+      try {
+        const errBody = (await ctx.clone().json()) as { code?: string; upstreamStatus?: number };
+        if (errBody?.code) {
+          code = errBody.upstreamStatus ? `${errBody.code}:${errBody.upstreamStatus}` : errBody.code;
+        }
+      } catch {
+        code = `http_${ctx.status}`;
+      }
+    }
+    throw new Error(code);
   }
   const rawJson = typeof data?.rawJson === 'string' ? data.rawJson : JSON.stringify(data ?? {});
   const parsed = parseStructuredBillJson(rawJson);
   if (!parsed) {
-    throw new Error('Server AI scanner returned unexpected output.');
+    throw new Error('invalid_json');
   }
   return { parsed, rawJson };
 }
