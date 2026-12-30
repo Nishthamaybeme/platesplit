@@ -5,10 +5,10 @@ import type { AllocationMode, DiscountScope } from '../domain/types';
 
 export const GEMINI_KEY_STORAGE_KEY = 'platesplit_gemini_api_key';
 export const GEMINI_MODEL_CANDIDATES = [
-  'gemini-3.8-flash',
-  'gemini-flash-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
   'gemini-2.5-flash',
+  'gemini-3.8-flash',
 ] as const;
 
 export const RECEIPT_EXTRACTION_PROMPT = `Parse this Indian restaurant or food delivery bill image (Swiggy, Zomato, Dineout, Petpooja, DotPe, or thermal POS receipt).
@@ -230,7 +230,7 @@ export async function fileToResizedBase64Jpeg(
     bitmap = await createImageBitmap(file);
   }
 
-  const maxDim = 1800;
+  const maxDim = 1280;
   const normalizedRot = ((rotationDeg % 360) + 360) % 360;
   const swap = normalizedRot === 90 || normalizedRot === 270;
   const srcW = swap ? bitmap.height : bitmap.width;
@@ -255,7 +255,7 @@ export async function fileToResizedBase64Jpeg(
   ctx.drawImage(bitmap, -drawW / 2, -drawH / 2, drawW, drawH);
   bitmap.close();
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
   const base64 = dataUrl.split(',')[1] ?? '';
   return { base64, mimeType: 'image/jpeg' };
 }

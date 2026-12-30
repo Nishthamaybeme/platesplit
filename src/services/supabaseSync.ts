@@ -857,11 +857,19 @@ export async function scanReceiptViaSupabaseEdge(
   }
   const { base64, mimeType } = await fileToResizedBase64Jpeg(file, rotationDeg);
 
-  const { data, error } = await client.functions.invoke('scan-receipt', {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const invokePromise = client.functions.invoke('scan-receipt', {
     body: {
       mimeType,
       base64,
     },
+  });
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('client_timeout')), 18_000);
+  });
+
+  const { data, error } = await Promise.race([invokePromise, timeoutPromise]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
   });
 
   if (error) {

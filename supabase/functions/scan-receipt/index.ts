@@ -5,6 +5,7 @@
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 const PROMPT = `Parse this Indian restaurant or food delivery bill image (Swiggy, Zomato, Dineout, Petpooja, DotPe, or thermal POS receipt).
@@ -37,12 +38,15 @@ Strict rules:
 - roundOff is signed (e.g. -0.36 or +0.24) and must NOT be placed in discounts.
 - Output plain rupee numbers (no ₹ symbol, no commas).`;
 
-const MODELS = [
-  'gemini-3.8-flash',
-  'gemini-flash-latest',
-  'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
+const MODEL_CONFIGS: Array<{ name: string; thinkingLevel?: 'MINIMAL' | 'LOW' }> = [
+  { name: 'gemini-3.5-flash-lite', thinkingLevel: 'MINIMAL' },
+  { name: 'gemini-flash-latest' },
+  { name: 'gemini-2.5-flash' },
+  { name: 'gemini-3.8-flash', thinkingLevel: 'LOW' },
 ];
+
+const PER_MODEL_TIMEOUT_MS = 10_000;
+const MAX_TOTAL_MS = 22_000;
 
 function jsonResponse(body: Record<string, unknown>, status: number) {
   return Response.json(body, { status, headers: CORS_HEADERS });
@@ -76,35 +80,69 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Missing image data.', code: 'bad_request' }, 400);
     }
 
+    console.log('scan-receipt start', {
+      mimeType,
+      base64Len: base64.length,
+      keyLen: apiKey.length,
+    });
+
     let lastStatus = 502;
     let lastCode = 'upstream_error';
     let lastModel = '';
     let lastDetail = 'Gemini request failed';
 
-    for (const model of MODELS) {
+    for (const { name: model, thinkingLevel } of MODEL_CONFIGS) {
+      const remainingMs = MAX_TOTAL_MS - (Date.now() - startedAt);
+      if (remainingMs < 1500) {
+        lastStatus = 504;
+        lastCode = 'timeout';
+        lastDetail = 'Scanner timed out.';
+        break;
+      }
+
       lastModel = model;
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: PROMPT },
-                { inline_data: { mime_type: mimeType, data: base64 } },
-              ],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0,
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        temperature: 0,
+        maxOutputTokens: 2048,
+      };
+      if (thinkingLevel) {
+        generationConfig.thinkingConfig = { thinkingLevel };
+      }
+
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
           },
-        }),
-      });
+          signal: AbortSignal.timeout(Math.min(PER_MODEL_TIMEOUT_MS, remainingMs)),
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: PROMPT },
+                  { inline_data: { mime_type: mimeType, data: base64 } },
+                ],
+              },
+            ],
+            generationConfig,
+          }),
+        });
+      } catch (fetchErr) {
+        console.error('scan-receipt fetch failed', {
+          model,
+          elapsedMs: Date.now() - startedAt,
+          message: String(fetchErr).slice(0, 200).replaceAll(apiKey, '[redacted]'),
+        });
+        lastStatus = 504;
+        lastCode = 'timeout';
+        lastDetail = `Model ${model} timed out`;
+        continue;
+      }
 
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -122,7 +160,10 @@ Deno.serve(async (req: Request) => {
         const lower = snippet.toLowerCase();
         const modelUnavailable =
           res.status === 404 ||
-          (res.status === 400 && (lower.includes('model') && (lower.includes('not found') || lower.includes('unsupported') || lower.includes('deprecated'))));
+          (res.status === 400 &&
+            (lower.includes('thinking') ||
+              (lower.includes('model') &&
+                (lower.includes('not found') || lower.includes('unsupported') || lower.includes('deprecated')))));
         if (modelUnavailable) {
           lastStatus = 502;
           lastCode = 'model_not_found';
@@ -136,7 +177,8 @@ Deno.serve(async (req: Request) => {
           continue;
         }
 
-        const isAuth = res.status === 401 || res.status === 403 || lower.includes('api_key') || lower.includes('api key');
+        const isAuth =
+          res.status === 401 || res.status === 403 || lower.includes('api_key') || lower.includes('api key');
         return jsonResponse(
           {
             error: isAuth

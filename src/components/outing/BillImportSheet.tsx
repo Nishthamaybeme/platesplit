@@ -107,6 +107,7 @@ export function BillImportSheet({
   const hasMixedDiet = checkHasMixedDiet(vegAttendeeCount, nonVegAttendeeCount);
   const [customPickerItemId, setCustomPickerItemId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const scanRunIdRef = useRef(0);
   const [mode, setMode] = useState<ImportMode>('upload');
   const serverAiAvailable = isSupabaseConfigured();
 
@@ -143,6 +144,7 @@ export function BillImportSheet({
   const [quickAllPaise, setQuickAllPaise] = useState(0);
 
   const resetAndClose = () => {
+    scanRunIdRef.current += 1;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(null);
     setRotationDeg(0);
@@ -169,14 +171,23 @@ export function BillImportSheet({
   };
 
   const runScanOnFile = async (file: File, nextRotation: number) => {
+    const runId = ++scanRunIdRef.current;
     setScanError('');
     setScanning(true);
-    setOcrProgress({ stage: 'Reading your bill…', progress: 25 });
+    setOcrProgress({ stage: 'Reading your bill…', progress: 20 });
 
-    // 1. Silently prefer server-side scanning when configured (uses backend secret, zero user setup).
+    // Gently advance progress during fast server scan so the bar never looks frozen at 25%
+    let progressTimer: ReturnType<typeof setInterval> | undefined;
     if (serverAiAvailable) {
+      let pct = 20;
+      progressTimer = setInterval(() => {
+        if (scanRunIdRef.current !== runId) return;
+        pct = Math.min(82, pct + 12);
+        setOcrProgress({ stage: 'Reading your bill…', progress: pct });
+      }, 1100);
       try {
         const { parsed, rawJson } = await scanReceiptViaSupabaseEdge(file, nextRotation);
+        if (scanRunIdRef.current !== runId) return;
         if (parsed.items.length > 0 || parsed.taxPaise > 0 || parsed.detectedGrandTotalPaise !== null) {
           setOcrProgress({ stage: 'Done!', progress: 100 });
           loadParsedIntoReview(parsed, rawJson);
@@ -185,17 +196,26 @@ export function BillImportSheet({
         }
       } catch (err) {
         console.warn('[PlateSplit scan] fallback:', err instanceof Error ? err.message : 'unavailable');
-        // Silently fall back to on-device reading if unavailable
+        // Silently fall back to on-device reading if unavailable or timed out
+      } finally {
+        if (progressTimer !== undefined) clearInterval(progressTimer);
       }
     }
+
+    if (scanRunIdRef.current !== runId) return;
 
     // 2. Seamless automatic fallback to on-device reading.
     try {
       const text = await scanReceiptImage(
         file,
-        (update) => setOcrProgress({ stage: 'Reading your bill…', progress: update.progress }),
+        (update) => {
+          if (scanRunIdRef.current === runId) {
+            setOcrProgress({ stage: 'Reading your bill…', progress: update.progress });
+          }
+        },
         nextRotation,
       );
+      if (scanRunIdRef.current !== runId) return;
       if (!text.trim()) {
         setScanError('Could not read text from this photo. Try rotating, uploading a clearer shot, or pasting bill text.');
         setScanning(false);
@@ -204,10 +224,17 @@ export function BillImportSheet({
       const parsed = parseReceiptText(text);
       loadParsedIntoReview(parsed, text);
     } catch {
+      if (scanRunIdRef.current !== runId) return;
       setScanError('Could not read this photo right now. Check your connection or try Paste / Quick Totals.');
     } finally {
-      setScanning(false);
+      if (scanRunIdRef.current === runId) setScanning(false);
     }
+  };
+
+  const handleCancelScan = () => {
+    scanRunIdRef.current += 1;
+    setScanning(false);
+    setOcrProgress(null);
   };
 
   const handleImageSelected = async (file: File) => {
@@ -480,14 +507,23 @@ export function BillImportSheet({
               )}
 
               {scanning && ocrProgress && (
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-[11px] font-semibold text-stone-600">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-stone-600">
                     <span>Reading your bill…</span>
-                    <span className="tabular-nums">{ocrProgress.progress}%</span>
+                    <div className="flex items-center gap-2">
+                      <span className="tabular-nums">{ocrProgress.progress}%</span>
+                      <button
+                        type="button"
+                        onClick={handleCancelScan}
+                        className="font-bold text-teal-700 hover:underline"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-stone-200">
                     <div
-                      className="h-full rounded-full bg-teal-600 transition-all duration-200"
+                      className="h-full rounded-full bg-teal-600 transition-all duration-300"
                       style={{ width: `${ocrProgress.progress}%` }}
                     />
                   </div>
