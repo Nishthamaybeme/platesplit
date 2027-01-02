@@ -108,6 +108,20 @@ export function calculateOuting(
   const foodItemPaidPreTaxByPayer = new Map<string, number>();
   const vegItemShareByMember = new Map<string, number>();
   const nonVegItemShareByMember = new Map<string, number>();
+  const explicitItemRawTaxByMember = new Map<string, number>();
+  const unsetTaxPreTaxByMember = new Map<string, number>();
+
+  const hasPerItemGst = outing.foodItems.some(
+    (it) => typeof it.gstPercent === 'number' && Number.isFinite(it.gstPercent) && it.gstPercent >= 0,
+  );
+  const autoTaxRawInit = outing.charges.autoTaxPercent;
+  const fallbackAutoTaxPct =
+    autoTaxRawInit !== null &&
+    autoTaxRawInit !== undefined &&
+    Number.isFinite(autoTaxRawInit) &&
+    autoTaxRawInit >= 0
+      ? autoTaxRawInit
+      : null;
 
   let foodSubtotalPaise = 0;
   let allocatedFoodSubtotalPaise = 0;
@@ -220,12 +234,24 @@ export function calculateOuting(
       addToMap(foodItemPaidPreTaxByPayer, itemPayerId, allocatedThisItem);
     }
 
+    const itemGstPct =
+      typeof item.gstPercent === 'number' && Number.isFinite(item.gstPercent) && item.gstPercent >= 0
+        ? item.gstPercent
+        : null;
+
     for (const [memberId, share] of Object.entries(sharesPaise)) {
       addToMap(foodPreTaxByMember, memberId, share);
       if (item.allocation === 'veg') {
         addToMap(vegItemShareByMember, memberId, share);
       } else if (item.allocation === 'non-veg') {
         addToMap(nonVegItemShareByMember, memberId, share);
+      }
+      if (itemGstPct !== null) {
+        addToMap(explicitItemRawTaxByMember, memberId, (share * itemGstPct) / 100);
+      } else if (fallbackAutoTaxPct !== null) {
+        addToMap(explicitItemRawTaxByMember, memberId, (share * fallbackAutoTaxPct) / 100);
+      } else {
+        addToMap(unsetTaxPreTaxByMember, memberId, share);
       }
     }
 
@@ -344,10 +370,55 @@ export function calculateOuting(
     autoTaxRaw !== null && autoTaxRaw !== undefined && Number.isFinite(autoTaxRaw) && autoTaxRaw >= 0
       ? autoTaxRaw
       : null;
-  const taxPaise =
-    autoTaxPercent !== null
-      ? Math.round((eligibleFoodSubtotalPaise * autoTaxPercent) / 100)
-      : sanitizeNonNegativeInt(outing.charges.taxPaise);
+
+  let taxPaise = 0;
+  let taxByMember: Record<string, number> | null = null;
+  if (hasPerItemGst) {
+    // Scale each member's explicit/fallback item GST by post-category-discount eligible ratio.
+    const rawTaxByMember = new Map<string, number>();
+    let rawExplicitSum = 0;
+    for (const memberId of attendeeIds) {
+      const preTax = foodPreTaxByMember.get(memberId) ?? 0;
+      const eligible = eligibleFoodByMember.get(memberId) ?? 0;
+      const ratio = preTax > 0 ? eligible / preTax : 0;
+      const memberTax = (explicitItemRawTaxByMember.get(memberId) ?? 0) * ratio;
+      rawTaxByMember.set(memberId, memberTax);
+      rawExplicitSum += memberTax;
+    }
+
+    const explicitTaxPaise = Math.round(rawExplicitSum);
+    const explicitTaxShares = apportionByWeights(
+      explicitTaxPaise,
+      attendeeIds.map((id) => ({ id, weight: rawTaxByMember.get(id) ?? 0 })),
+    );
+
+    let extraFixedTaxPaise = 0;
+    let fixedTaxShares: Record<string, number> = {};
+    const fixedBillTax = autoTaxPercent === null ? sanitizeNonNegativeInt(outing.charges.taxPaise) : 0;
+    const unsetEntries = attendeeIds
+      .map((id) => {
+        const preTax = foodPreTaxByMember.get(id) ?? 0;
+        const eligible = eligibleFoodByMember.get(id) ?? 0;
+        const ratio = preTax > 0 ? eligible / preTax : 0;
+        return { id, weight: (unsetTaxPreTaxByMember.get(id) ?? 0) * ratio };
+      })
+      .filter((e) => e.weight > 0);
+    if (fixedBillTax > 0 && unsetEntries.length > 0) {
+      extraFixedTaxPaise = fixedBillTax;
+      fixedTaxShares = apportionByWeights(fixedBillTax, unsetEntries);
+    }
+
+    taxPaise = explicitTaxPaise + extraFixedTaxPaise;
+    taxByMember = {};
+    for (const memberId of attendeeIds) {
+      taxByMember[memberId] = (explicitTaxShares[memberId] ?? 0) + (fixedTaxShares[memberId] ?? 0);
+    }
+  } else {
+    taxPaise =
+      autoTaxPercent !== null
+        ? Math.round((eligibleFoodSubtotalPaise * autoTaxPercent) / 100)
+        : sanitizeNonNegativeInt(outing.charges.taxPaise);
+  }
   const deliveryFeePaise = sanitizeNonNegativeInt(outing.charges.deliveryFeePaise);
   const serviceFeePaise = sanitizeNonNegativeInt(outing.charges.serviceFeePaise);
   const packagingFeePaise = sanitizeNonNegativeInt(outing.charges.packagingFeePaise);
@@ -380,7 +451,19 @@ export function calculateOuting(
     id,
     weight: eligibleFoodByMember.get(id) ?? 0,
   }));
-  const foodFinalByMember = apportionByWeights(finalFoodPayablePaise, eligibleEntries);
+  let foodFinalByMember: Record<string, number>;
+  if (taxByMember) {
+    const baseTotal = eligibleFoodSubtotalPaise + taxPaise;
+    const wholeBillAdj = finalFoodPayablePaise - baseTotal;
+    const adjShares = apportionByWeights(wholeBillAdj, eligibleEntries);
+    foodFinalByMember = {};
+    for (const id of attendeeIds) {
+      foodFinalByMember[id] =
+        (eligibleFoodByMember.get(id) ?? 0) + (taxByMember[id] ?? 0) + (adjShares[id] ?? 0);
+    }
+  } else {
+    foodFinalByMember = apportionByWeights(finalFoodPayablePaise, eligibleEntries);
+  }
 
   // Independent Cabs & Misc calculation — never touches the food multiplier.
   const cabBreakdowns: CabBreakdown[] = [];
@@ -622,6 +705,7 @@ export function calculateOuting(
     eligibleFoodSubtotalPaise,
     taxPaise,
     autoTaxPercent,
+    hasPerItemGst,
     deliveryFeePaise,
     serviceFeePaise,
     packagingFeePaise,

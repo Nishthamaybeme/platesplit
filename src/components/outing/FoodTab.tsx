@@ -98,6 +98,7 @@ export function FoodTab({
   const [itemCustomStrategy, setItemCustomStrategy] = useState<CustomSplitStrategy>('equal');
   const [itemCustomValues, setItemCustomValues] = useState<Record<string, number>>({});
   const [itemPayerId, setItemPayerId] = useState('');
+  const [itemGstPercent, setItemGstPercent] = useState<number | null>(5);
   const [itemError, setItemError] = useState('');
 
   useEffect(() => {
@@ -162,6 +163,13 @@ export function FoodTab({
     setItemCustomStrategy('equal');
     setItemCustomValues({});
     setItemPayerId('');
+    setItemGstPercent(
+      outing.charges.autoTaxPercent !== null && outing.charges.autoTaxPercent !== undefined
+        ? outing.charges.autoTaxPercent
+        : outing.charges.taxPaise > 0
+          ? null
+          : 5,
+    );
     setItemError('');
     setItemModalOpen(true);
   };
@@ -178,12 +186,21 @@ export function FoodTab({
     setItemCustomStrategy(item.customSplitStrategy ?? 'equal');
     setItemCustomValues(item.customSplitValues ? { ...item.customSplitValues } : {});
     setItemPayerId(item.payerId && item.payerId !== outing.payerId ? item.payerId : '');
+    setItemGstPercent(
+      typeof item.gstPercent === 'number' && Number.isFinite(item.gstPercent)
+        ? item.gstPercent
+        : outing.charges.autoTaxPercent !== null && outing.charges.autoTaxPercent !== undefined
+          ? outing.charges.autoTaxPercent
+          : null,
+    );
     setItemError('');
     setItemModalOpen(true);
   };
 
   const parsedQty = Math.max(0, Number.parseFloat(itemQtyText) || 0);
   const previewLineTotal = computeItemSubtotalPaise(parsedQty, itemPricePaise);
+  const previewGstPaise =
+    itemGstPercent !== null ? Math.round((previewLineTotal * itemGstPercent) / 100) : 0;
 
   const handleSaveItem = (e: React.FormEvent) => {
     e.preventDefault();
@@ -212,6 +229,7 @@ export function FoodTab({
         ? { customSplitStrategy: itemCustomStrategy, customSplitValues: itemCustomValues }
         : {}),
       ...(itemPayerId && itemPayerId !== outing.payerId ? { payerId: itemPayerId } : {}),
+      ...(itemGstPercent !== null ? { gstPercent: itemGstPercent } : {}),
     };
 
     onUpdateOuting((prev) => ({
@@ -289,6 +307,9 @@ export function FoodTab({
     const taxPaise = Math.round((base * pct) / 100);
     onUpdateOuting((prev) => ({
       ...prev,
+      foodItems: prev.foodItems.map((it) =>
+        it.gstPercent !== undefined ? { ...it, gstPercent: undefined } : it,
+      ),
       charges: { ...prev.charges, autoTaxPercent: pct, taxPaise },
     }));
   };
@@ -302,7 +323,11 @@ export function FoodTab({
       const nextCharges = c
         ? {
             ...prev.charges,
-            ...(c.taxPaise !== undefined ? { taxPaise: c.taxPaise, autoTaxPercent: null } : {}),
+            ...(c.autoTaxPercent !== undefined
+              ? { autoTaxPercent: c.autoTaxPercent, taxPaise: c.taxPaise ?? 0 }
+              : c.taxPaise !== undefined
+                ? { taxPaise: c.taxPaise, autoTaxPercent: null }
+                : {}),
             ...(c.deliveryFeePaise !== undefined ? { deliveryFeePaise: c.deliveryFeePaise } : {}),
             ...(c.serviceFeePaise !== undefined ? { serviceFeePaise: c.serviceFeePaise } : {}),
             ...(c.packagingFeePaise !== undefined ? { packagingFeePaise: c.packagingFeePaise } : {}),
@@ -713,6 +738,17 @@ export function FoodTab({
                           {item.qty} × {formatMoney(item.unitPricePaise, currency)}
                         </span>
                         <AllocationBadge mode={item.allocation} count={recipientCount} />
+                        {typeof item.gstPercent === 'number' && (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                              item.gstPercent === 0
+                                ? 'bg-stone-100 text-stone-600'
+                                : 'bg-teal-50 text-teal-800'
+                            }`}
+                          >
+                            {item.gstPercent === 0 ? '0% GST' : `+${item.gstPercent}% GST`}
+                          </span>
+                        )}
                         {item.payerId && item.payerId !== outing.payerId && (
                           <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
                             Paid by {friendsById.get(item.payerId)?.name ?? '?'}
@@ -778,15 +814,21 @@ export function FoodTab({
           <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="charge-tax" className="flex items-center gap-1.5 text-xs font-bold text-stone-700">
               <span>GST / Tax</span>
-              {calc.autoTaxPercent !== null && (
+              {calc.hasPerItemGst ? (
                 <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
-                  Auto {calc.autoTaxPercent}%
+                  Per item
                 </span>
+              ) : (
+                calc.autoTaxPercent !== null && (
+                  <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
+                    Auto {calc.autoTaxPercent}%
+                  </span>
+                )
               )}
             </label>
             <div className="flex gap-1">
               {[0, 5, 12, 18].map((pct) => {
-                const isActive = calc.autoTaxPercent === pct;
+                const isActive = !calc.hasPerItemGst && calc.autoTaxPercent === pct;
                 return (
                   <button
                     key={pct}
@@ -812,6 +854,9 @@ export function FoodTab({
             onChangePaise={(paise) =>
               onUpdateOuting((prev) => ({
                 ...prev,
+                foodItems: prev.foodItems.map((it) =>
+                  it.gstPercent !== undefined ? { ...it, gstPercent: undefined } : it,
+                ),
                 charges: { ...prev.charges, autoTaxPercent: null, taxPaise: paise },
               }))
             }
@@ -1052,11 +1097,71 @@ export function FoodTab({
             </div>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl bg-stone-100 px-3.5 py-2 text-xs">
-            <span className="font-semibold text-stone-600">Line Subtotal</span>
-            <span className="text-sm font-extrabold tabular-nums text-stone-900">
-              {formatMoney(previewLineTotal, currency, { showDecimals: 'always' })}
+          <div className="space-y-1 rounded-xl bg-stone-100 px-3.5 py-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-stone-600">Line Subtotal</span>
+              <span className="font-bold tabular-nums text-stone-800">
+                {formatMoney(previewLineTotal, currency, { showDecimals: 'always' })}
+              </span>
+            </div>
+            {itemGstPercent !== null ? (
+              <div className="flex items-center justify-between border-t border-stone-200/80 pt-1">
+                <span className="font-semibold text-stone-600">
+                  {itemGstPercent === 0 ? 'GST (included / 0%)' : `+ ${itemGstPercent}% GST`}
+                </span>
+                <span className="text-sm font-extrabold tabular-nums text-teal-900">
+                  {formatMoney(previewLineTotal + previewGstPaise, currency, { showDecimals: 'always' })}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between border-t border-stone-200/80 pt-1">
+                <span className="font-semibold text-stone-500">Uses bill GST amount</span>
+                <span className="text-xs font-bold tabular-nums text-stone-700">
+                  + bill share
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
+              GST for this item
             </span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {[0, 5, 12, 18].map((pct) => {
+                const selected = itemGstPercent === pct;
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => setItemGstPercent(pct)}
+                    className={`flex min-h-[40px] flex-col items-center justify-center rounded-xl border px-1 text-xs font-bold transition ${
+                      selected
+                        ? 'border-teal-600 bg-teal-50 text-teal-950'
+                        : 'border-[#DFD7CC] bg-white text-stone-600 hover:bg-stone-50'
+                    }`}
+                  >
+                    <span>{pct}%</span>
+                    <span className="text-[9px] font-semibold opacity-70">
+                      {pct === 0 ? 'Incl.' : 'Extra'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {outing.charges.autoTaxPercent === null && outing.charges.taxPaise > 0 && (
+              <button
+                type="button"
+                onClick={() => setItemGstPercent(null)}
+                className={`mt-1.5 w-full rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                  itemGstPercent === null
+                    ? 'border-teal-600 bg-teal-50 text-teal-900'
+                    : 'border-stone-200 bg-white text-stone-500'
+                }`}
+              >
+                Use bill GST ({formatMoney(outing.charges.taxPaise, currency)})
+              </button>
+            )}
           </div>
 
           <div>

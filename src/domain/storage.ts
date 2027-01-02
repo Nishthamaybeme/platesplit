@@ -196,6 +196,13 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
           typeof rawItem.payerId === 'string' && rawItem.payerId.trim()
             ? rawItem.payerId.trim()
             : undefined;
+        const rawGst = rawItem.gstPercent;
+        const gstPercent =
+          typeof rawGst === 'number' && Number.isFinite(rawGst) && rawGst >= 0 && rawGst <= 100
+            ? rawGst
+            : rawGst === null
+              ? null
+              : undefined;
         foodItems.push({
           id: rawItem.id,
           name: rawItem.name.trim() || 'Item',
@@ -206,6 +213,7 @@ export function parseAndValidateBackupJson(raw: string): ParseBackupResult {
           ...(strategy ? { customSplitStrategy: strategy } : {}),
           ...(Object.keys(customSplitValues).length > 0 ? { customSplitValues } : {}),
           ...(itemPayerId ? { payerId: itemPayerId } : {}),
+          ...(gstPercent !== undefined ? { gstPercent } : {}),
         });
       }
     }

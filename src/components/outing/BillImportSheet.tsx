@@ -54,6 +54,7 @@ export interface BillImportPayload {
   sourceFile?: File | null;
   charges?: {
     taxPaise?: number;
+    autoTaxPercent?: number | null;
     deliveryFeePaise?: number;
     serviceFeePaise?: number;
     packagingFeePaise?: number;
@@ -107,6 +108,7 @@ export function BillImportSheet({
   const hasMixedDiet = checkHasMixedDiet(vegAttendeeCount, nonVegAttendeeCount);
   const [customPickerItemId, setCustomPickerItemId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraFileRef = useRef<HTMLInputElement>(null);
   const scanRunIdRef = useRef(0);
   const [mode, setMode] = useState<ImportMode>('upload');
   const serverAiAvailable = isSupabaseConfigured();
@@ -127,6 +129,7 @@ export function BillImportSheet({
   const [items, setItems] = useState<ParsedBillItem[]>([]);
   const [discounts, setDiscounts] = useState<ParsedDiscount[]>([]);
   const [applyTax, setApplyTax] = useState(true);
+  const [taxChoice, setTaxChoice] = useState<'detected' | 0 | 5 | 12 | 18>(5);
   const [applyFees, setApplyFees] = useState(true);
   const [applyDiscounts, setApplyDiscounts] = useState(true);
   const [applyOverride, setApplyOverride] = useState(false);
@@ -163,7 +166,8 @@ export function BillImportSheet({
     setReview(parsed);
     setItems(parsed.items);
     setDiscounts(parsed.discounts);
-    setApplyTax(parsed.taxPaise > 0);
+    setApplyTax(true);
+    setTaxChoice(parsed.taxPaise > 0 ? 'detected' : 5);
     setApplyFees(parsed.deliveryFeePaise + parsed.serviceFeePaise + parsed.packagingFeePaise > 0);
     setApplyDiscounts(parsed.discounts.length > 0);
     setApplyOverride(parsed.roundOffPaise !== 0 && parsed.detectedGrandTotalPaise !== null);
@@ -333,7 +337,17 @@ export function BillImportSheet({
     }));
 
     const charges: BillImportPayload['charges'] = {};
-    if (applyTax && review.taxPaise > 0) charges.taxPaise = review.taxPaise;
+    if (!applyTax) {
+      charges.autoTaxPercent = 0;
+      charges.taxPaise = 0;
+    } else if (taxChoice === 'detected' && review.taxPaise > 0) {
+      charges.taxPaise = review.taxPaise;
+      charges.autoTaxPercent = null;
+    } else {
+      const pct = taxChoice === 'detected' ? 5 : taxChoice;
+      charges.autoTaxPercent = pct;
+      charges.taxPaise = Math.round((includedItemsSumPaise * pct) / 100);
+    }
     if (applyFees) {
       if (review.deliveryFeePaise > 0) charges.deliveryFeePaise = review.deliveryFeePaise;
       if (review.serviceFeePaise > 0) charges.serviceFeePaise = review.serviceFeePaise;
@@ -445,6 +459,18 @@ export function BillImportSheet({
           {mode === 'upload' && (
             <div className="space-y-3">
               <input
+                ref={cameraFileRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleImageSelected(file);
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+              <input
                 ref={fileRef}
                 type="file"
                 accept="image/*"
@@ -456,22 +482,40 @@ export function BillImportSheet({
                 className="hidden"
               />
 
-              <button
-                type="button"
-                disabled={scanning}
-                onClick={() => fileRef.current?.click()}
-                className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-teal-400 bg-teal-50/50 px-5 py-9 text-center transition hover:bg-teal-50 disabled:opacity-60"
-              >
-                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-700 text-white shadow-sm">
-                  {scanning ? <Loader2 className="h-6 w-6 animate-spin" /> : <Upload className="h-6 w-6" />}
-                </span>
-                <span className="text-sm font-bold text-teal-950">
-                  {scanning ? 'Reading your bill…' : 'Upload bill photo or take picture'}
-                </span>
-                <span className="text-xs text-teal-800/80">
-                  Works on receipts, screenshots &amp; delivery bills
-                </span>
-              </button>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={() => cameraFileRef.current?.click()}
+                  className="flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-2xl bg-teal-700 px-3 py-5 text-center text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.98] disabled:opacity-60"
+                >
+                  <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/20">
+                    {scanning ? <Loader2 className="h-5 w-5 animate-spin" /> : <Camera className="h-5 w-5" />}
+                  </span>
+                  <span className="text-sm font-bold leading-tight">
+                    {scanning ? 'Reading…' : 'Take Picture'}
+                  </span>
+                  <span className="text-[11px] text-teal-100">Use camera</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={() => fileRef.current?.click()}
+                  className="flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-teal-400 bg-teal-50/50 px-3 py-5 text-center transition hover:bg-teal-50 active:scale-[0.98] disabled:opacity-60"
+                >
+                  <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-teal-100 text-teal-800">
+                    {scanning ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5" />}
+                  </span>
+                  <span className="text-sm font-bold leading-tight text-teal-950">
+                    {scanning ? 'Reading…' : 'Upload from Gallery'}
+                  </span>
+                  <span className="text-[11px] text-teal-800/80">Photo or screenshot</span>
+                </button>
+              </div>
+              <p className="text-center text-[11px] text-stone-500">
+                GST defaults to 5% if not shown on the bill — you can change it before importing.
+              </p>
 
               {previewUrl && (
                 <div className="space-y-2 overflow-hidden rounded-xl border border-[#E6DFD5] bg-white p-2">
@@ -912,30 +956,70 @@ export function BillImportSheet({
             )}
           </div>
 
-          {/* Detected charges & discounts */}
-          {(review.taxPaise > 0 ||
-            review.deliveryFeePaise + review.serviceFeePaise + review.packagingFeePaise > 0 ||
-            discounts.length > 0 ||
-            review.detectedGrandTotalPaise !== null) && (
-            <div className="space-y-2 rounded-xl border border-[#E6DFD5] bg-stone-50 p-3 text-xs">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                Detected Charges & Offers
-              </p>
+          {/* Detected charges & discounts (GST always shown; defaults to 5% if not on bill) */}
+          <div className="space-y-2 rounded-xl border border-[#E6DFD5] bg-stone-50 p-3 text-xs">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+              GST, Charges & Offers
+            </p>
 
-              {review.taxPaise > 0 && (
-                <label className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 font-semibold text-stone-800">
-                    <input
-                      type="checkbox"
-                      checked={applyTax}
-                      onChange={(e) => setApplyTax(e.target.checked)}
-                      className="h-4 w-4 rounded accent-teal-700"
-                    />
-                    Apply GST / Tax
-                  </span>
-                  <span className="font-bold tabular-nums">{formatMoney(review.taxPaise, currency, { showDecimals: 'always' })}</span>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 font-semibold text-stone-800">
+                  <input
+                    type="checkbox"
+                    checked={applyTax}
+                    onChange={(e) => setApplyTax(e.target.checked)}
+                    className="h-4 w-4 rounded accent-teal-700"
+                  />
+                  Apply GST / Tax
                 </label>
+                <span className="font-bold tabular-nums">
+                  {!applyTax
+                    ? formatMoney(0, currency, { showDecimals: 'always' })
+                    : taxChoice === 'detected' && review.taxPaise > 0
+                      ? formatMoney(review.taxPaise, currency, { showDecimals: 'always' })
+                      : formatMoney(
+                          Math.round((includedItemsSumPaise * (taxChoice === 'detected' ? 5 : taxChoice)) / 100),
+                          currency,
+                          { showDecimals: 'always' },
+                        )}
+                </span>
+              </div>
+              {applyTax && (
+                <div className="flex flex-wrap gap-1.5 pl-6">
+                  {review.taxPaise > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTaxChoice('detected')}
+                      className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                        taxChoice === 'detected'
+                          ? 'bg-teal-700 text-white'
+                          : 'bg-white text-stone-600 ring-1 ring-stone-200 hover:bg-teal-50'
+                      }`}
+                    >
+                      Bill ({formatMoney(review.taxPaise, currency)})
+                    </button>
+                  )}
+                  {([0, 5, 12, 18] as const).map((pct) => {
+                    const active = taxChoice === pct;
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setTaxChoice(pct)}
+                        className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                          active
+                            ? 'bg-teal-700 text-white'
+                            : 'bg-white text-stone-600 ring-1 ring-stone-200 hover:bg-teal-50'
+                        }`}
+                      >
+                        {pct === 0 ? '0%' : `${pct}%`}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
+            </div>
 
               {review.deliveryFeePaise + review.serviceFeePaise + review.packagingFeePaise > 0 && (
                 <label className="flex items-center justify-between gap-2">
@@ -1026,8 +1110,7 @@ export function BillImportSheet({
                   </span>
                 </label>
               )}
-            </div>
-          )}
+          </div>
 
           {/* Raw OCR text debugger */}
           <button

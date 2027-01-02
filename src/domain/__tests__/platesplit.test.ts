@@ -661,4 +661,87 @@ describe('cumulative balances, Mark Paid toggle, netting, WhatsApp & backup JSON
     expect(manualCalc.autoTaxPercent).toBeNull();
     expect(manualCalc.taxPaise).toBe(8820);
   });
+
+  it('supports per-item GST (0% included vs 5% extra) and keeps exact reconciliation', () => {
+    const outing: Outing = {
+      id: 'o_item_gst',
+      title: 'Mixed GST Dinner',
+      date: '2027-01-02',
+      payerId: 'a',
+      attendeeIds: ['a', 'p'],
+      foodItems: [
+        { id: 'i1', name: 'Paneer Tikka', qty: 1, unitPricePaise: 20000, allocation: 'veg', customAttendeeIds: [], gstPercent: 5 },
+        { id: 'i2', name: 'Cold Drink MRP', qty: 1, unitPricePaise: 10000, allocation: 'non-veg', customAttendeeIds: [], gstPercent: 0 },
+      ],
+      charges: {
+        taxPaise: 0,
+        autoTaxPercent: 5,
+        deliveryFeePaise: 0,
+        serviceFeePaise: 0,
+        packagingFeePaise: 0,
+        discounts: [],
+      },
+      cabExpenses: [],
+      paidTransferKeys: {},
+    };
+
+    const calc = calculateOuting(outing, friendsById);
+    expect(calc.hasPerItemGst).toBe(true);
+    expect(calc.taxPaise).toBe(1000); // Only ₹10 GST on ₹200 Paneer; ₹0 on ₹100 Cold Drink
+    expect(calc.finalFoodPayablePaise).toBe(31000);
+    expect(memberOf(calc, 'p').foodFinalPaise).toBe(21000);
+    expect(memberOf(calc, 'a').foodFinalPaise).toBe(10000);
+
+    // With a ₹30 whole-bill fee -> apportioned 200:100 (₹20 to Priya, ₹10 to Arjun)
+    const withFee = calculateOuting(
+      { ...outing, charges: { ...outing.charges, deliveryFeePaise: 3000 } },
+      friendsById,
+    );
+    expect(withFee.finalFoodPayablePaise).toBe(34000);
+    expect(memberOf(withFee, 'p').foodFinalPaise).toBe(23000);
+    expect(memberOf(withFee, 'a').foodFinalPaise).toBe(11000);
+
+    // All items 0% GST overrides default autoTaxPercent: 5
+    const allZero = calculateOuting(
+      {
+        ...outing,
+        foodItems: outing.foodItems.map((it) => ({ ...it, gstPercent: 0 })),
+      },
+      friendsById,
+    );
+    expect(allZero.taxPaise).toBe(0);
+    expect(allZero.finalFoodPayablePaise).toBe(30000);
+
+    // Fixed imported bill tax (autoTaxPercent: null) stays on legacy items while new item uses its own GST
+    const importedPlusManual = calculateOuting(
+      {
+        ...outing,
+        foodItems: [
+          { id: 'i_old', name: 'Imported Dish', qty: 1, unitPricePaise: 100000, allocation: 'veg', customAttendeeIds: [] },
+          { id: 'i_new', name: 'Manual Dessert', qty: 1, unitPricePaise: 10000, allocation: 'non-veg', customAttendeeIds: [], gstPercent: 5 },
+        ],
+        charges: {
+          taxPaise: 5000,
+          autoTaxPercent: null,
+          deliveryFeePaise: 0,
+          serviceFeePaise: 0,
+          packagingFeePaise: 0,
+          discounts: [],
+        },
+      },
+      friendsById,
+    );
+    expect(importedPlusManual.taxPaise).toBe(5500);
+    expect(memberOf(importedPlusManual, 'p').foodFinalPaise).toBe(105000);
+    expect(memberOf(importedPlusManual, 'a').foodFinalPaise).toBe(10500);
+
+    // Backup round-trip preserves gstPercent
+    const json = exportBackupJson({ version: 1, friends: FRIENDS, outings: [outing] });
+    const parsed = parseAndValidateBackupJson(json);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.state.outings[0].foodItems[0].gstPercent).toBe(5);
+      expect(parsed.state.outings[0].foodItems[1].gstPercent).toBe(0);
+    }
+  });
 });

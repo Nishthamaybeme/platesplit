@@ -148,7 +148,13 @@ export function SplitTab({
           />
           {calc.taxPaise > 0 && (
             <Row
-              label={calc.autoTaxPercent !== null ? `GST / Tax (${calc.autoTaxPercent}%)` : 'GST / Tax'}
+              label={
+                calc.hasPerItemGst
+                  ? 'GST / Tax (per item)'
+                  : calc.autoTaxPercent !== null
+                    ? `GST / Tax (${calc.autoTaxPercent}%)`
+                    : 'GST / Tax'
+              }
               value={`+${formatMoney(calc.taxPaise, currency, { showDecimals: 'always' })}`}
             />
           )}

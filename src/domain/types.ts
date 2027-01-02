@@ -46,6 +46,8 @@ export interface FoodItem {
   customSplitValues?: Record<string, number>;
   /** Optional per-item payer override; defaults to outing.payerId when unset. */
   payerId?: string;
+  /** Optional per-item GST rate (%). Undefined uses the outing GST setting; 0 means GST already included/exempt. */
+  gstPercent?: number | null;
 }
 
 export interface Discount {
@@ -222,6 +224,7 @@ export interface OutingCalculation {
   eligibleFoodSubtotalPaise: number;
   taxPaise: number;
   autoTaxPercent: number | null;
+  hasPerItemGst: boolean;
   deliveryFeePaise: number;
   serviceFeePaise: number;
   packagingFeePaise: number;
